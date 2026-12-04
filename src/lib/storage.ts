@@ -22,3 +22,13 @@ export async function readJson<T>(key: string, fallback: T): Promise<T> {
 export async function writeJson<T>(key: string, value: T): Promise<void> {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
+
+/** Missing data has a default; malformed data is an error, never an empty rewrite.
+ * Use for protected records and operation journals that gate audio deletion.
+ */
+export async function readJsonStrict<T>(key: string, fallback: T): Promise<T> {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) return fallback;
+  try { return JSON.parse(raw) as T; }
+  catch { throw new Error("Saved data could not be read safely (" + key + "). Nothing was reset."); }
+}

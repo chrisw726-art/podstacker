@@ -1,0 +1,18 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.podstackerclips'
+version = '1.0.0'
+
+android {
+  namespace 'expo.modules.podstackerclips'
+  defaultConfig { versionCode 1; versionName '1.0.0' }
+  compileOptions { targetCompatibility JavaVersion.VERSION_1_8 }
+}
+
+dependencies {
+  // Match expo-audio 1.1.1 exactly; mixed Media3 versions are unsupported.
+  implementation 'androidx.media3:media3-transformer:1.8.0'
+}

@@ -4,15 +4,38 @@
     "slug": "podstacker",
     "scheme": "podstacker",
     "version": "0.1.0",
-    "plugins": ["expo-router"],
+    "plugins": [
+      "expo-router",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      "./plugins/withPodStackerAudio.cjs"
+    ],
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "UIBackgroundModes": ["audio"]
+        "UIBackgroundModes": [
+          "audio"
+        ]
       }
     },
     "android": {
-      "permissions": ["FOREGROUND_SERVICE", "WAKE_LOCK"]
+      "permissions": [
+        "FOREGROUND_SERVICE",
+        "WAKE_LOCK",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ],
+      "package": "com.chris.w726.podstacker"
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "1e73a2ca-9098-4731-a3c2-349746cb0b63"
+      }
     }
   }
 }

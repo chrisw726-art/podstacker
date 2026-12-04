@@ -1,5 +1,6 @@
 // src/state/search.ts
-import { searchPodcasts, PodcastSearchResult } from "../lib/itunesApi";
+import { searchApplePodcasts } from "../lib/directories/apple";
+import type { Podcast as PodcastSearchResult } from "../types/podcast";
 
 let searchState = {
   query: "",
@@ -46,7 +47,7 @@ export async function search(query: string) {
   notifyListeners();
 
   try {
-    const results = await searchPodcasts(trimmed, searchState.selectedCountry, 50);
+    const results = await searchApplePodcasts(trimmed);
     searchState.results = results;
     searchState.loading = false;
     notifyListeners();

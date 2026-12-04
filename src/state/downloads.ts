@@ -1,6 +1,10 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { KEYS, readJson, writeJson } from "../lib/storage";
-import { Episode } from "../types/podcast";
+import { KEYS, readJson, readJsonStrict, writeJson } from "../lib/storage";
+import { getAllPins, mutatePins } from "./pinStore";
+import type { Pin } from "../types/podcast";
+import { Episode, Podcast } from "../types/podcast";
+import { getDownloadRequestUrl, validateDownloadResponse, getDownloadErrorMessage } from "../lib/downloadTransport";
+
 
 /* --------------------------------
    Types
@@ -19,11 +23,23 @@ export type DownloadRecord = {
   podcastId: string;
   episodeTitle: string;
   audioUrl: string;
+  episodeUrl?: string;
   status: DownloadStatus;
   progress: number;
   podcastArtwork?: string;
+  podcastTitle?: string;
+  podcastPublisher?: string;
+  podcastFeedUrl?: string;
+  podcastSource?: Podcast["source"];
+  podcastLanguage?: string;
   durationSeconds?: number;
+  pubDate?: string;
   duration?: string;
+  requestedAt?: number;
+  downloadedAt?: number;
+  errorMessage?: string;
+  archivedAt?: number;
+  localUri?: string;
 };
 
 type DownloadMap = Record<string, DownloadRecord>;
@@ -40,18 +56,37 @@ const MAX_ACTIVE = 2;
 -------------------------------- */
 
 async function getDownloadMap(): Promise<DownloadMap> {
-  return readJson<DownloadMap>(KEYS.DOWNLOADS, {});
+  const map = await readJsonStrict<DownloadMap>(KEYS.DOWNLOADS, {});
+  if (!map || typeof map !== "object" || Array.isArray(map) || Object.values(map).some(record => !record || typeof record !== "object" || typeof record.episodeId !== "string" || typeof record.podcastId !== "string")) throw new Error("Saved Downloads could not be read safely. Nothing was reset.");
+  return map;
 }
 
+let downloadWrites: Promise<void> = Promise.resolve();
 async function saveDownloadMap(map: DownloadMap) {
-  await writeJson(KEYS.DOWNLOADS, map);
+  const snapshot = JSON.parse(JSON.stringify(map)) as DownloadMap;
+  const task = downloadWrites.catch(() => {}).then(() => writeJson(KEYS.DOWNLOADS, snapshot));
+  downloadWrites = task; await task;
 }
+async function clearPlaybackMemory(episodeId: string) {
+  const map = await readJson<Record<string, any>>(KEYS.PLAYBACK, {});
+  if (map[episodeId]) {
+    delete map[episodeId];
+    await writeJson(KEYS.PLAYBACK, map);
+  }
+}
+
 
 /* --------------------------------
    Manager state
 -------------------------------- */
 
 let records: DownloadMap = {};
+let downloadRevision = 0;
+let clearGeneration = 0;
+let clearing = false;
+let pendingClear: Promise<void> | null = null;
+const deleting = new Set<string>();
+export function getDownloadRevision() { return downloadRevision; }
 let active: Set<string> = new Set();
 let queue: string[] = [];
 let resumables: Record<string, FileSystem.DownloadResumable> = {};
@@ -82,9 +117,9 @@ export async function initDownloadManager() {
 
 // auto init
 let _initPromise: Promise<void> | null = null;
-function ensureDownloadsReady() {
+export function ensureDownloadsReady() {
   if (!_initPromise) {
-    _initPromise = initDownloadManager().catch(console.error);
+    _initPromise = initDownloadManager().catch(error => { _initPromise = null; throw error; });
   }
   return _initPromise;
 }
@@ -114,16 +149,73 @@ export function subscribeDownloads(fn: () => void) {
    Public getters
 -------------------------------- */
 
-export function getAllDownloads() {
-  return records;
+export function getStoredDownloads() { return records; }
+export function getAllDownloads(): DownloadMap { return Object.fromEntries(Object.entries(records).filter(([, record]) => !record.archivedAt)); }
+export function getArchivedDownloads(): DownloadRecord[] { return Object.values(records).filter(record => !!record.archivedAt); }
+export function getDownloadFileUri(episodeId: string) {
+  const legacy = records[episodeId]?.localUri;
+  if (legacy?.startsWith("file:")) return legacy;
+  return DOWNLOAD_DIR + episodeId.replace(/[:/\\?%*|"<>]/g, "_") + ".mp3";
+}
+async function assertNoDependentPins(ids: string[], map: Record<string, Pin[]>) {
+  const selected = new Set(ids);
+  for (const pin of Object.values(map).flat()) {
+    const record = records[pin.episodeId];
+    if (!selected.has(pin.episodeId) || !record || record.podcastId !== pin.podcastId) continue;
+    const clip = pin.independentAudio;
+    if (clip?.uri.startsWith(FS_CLIP_DIRECTORY) && !!clip.uri.slice(FS_CLIP_DIRECTORY.length) && !/[\\/?#%]/.test(clip.uri.slice(FS_CLIP_DIRECTORY.length)) && !clip.uri.includes("..")) {
+      const file = await FileSystem.getInfoAsync(clip.uri);
+      if (file.exists && !file.isDirectory && "size" in file && file.size > 0) continue;
+    }
+    throw new Error("This episode has saved Pins. Choose Save Clips, Pin Archive, or explicit deletion from the deletion dialog.");
+  }
+}
+const FS_CLIP_DIRECTORY = `${FileSystem.documentDirectory}podstacker-pin-clips/`;
+export async function archiveDownload(episodeId: string) {
+  await ensureDownloadsReady();
+  await mutatePins(async () => {
+  const record = records[episodeId];
+  if (!record || record.status !== "done" || deleting.has(episodeId) || clearing) throw new Error("This download is not available to archive.");
+  const file = await FileSystem.getInfoAsync(getDownloadFileUri(episodeId));
+  if (!file.exists || file.isDirectory || !("size" in file) || file.size <= 0) throw new Error("The original audio is missing. Download it again before archiving.");
+  const next = { ...record, archivedAt: record.archivedAt ?? Date.now() };
+  records[episodeId] = next; // Publish before another transfer can snapshot the whole map.
+  try { await saveDownloadMap(records); }
+  catch (error) { if (records[episodeId] === next) records[episodeId] = record; throw error; }
+  ++downloadRevision; notify();
+  });
+}
+export async function restoreArchivedDownload(episodeId: string) {
+  await ensureDownloadsReady();
+  await mutatePins(async () => {
+  const record = records[episodeId];
+  if (!record?.archivedAt || deleting.has(episodeId) || clearing) return;
+  const { archivedAt: _date, ...next } = record;
+  records[episodeId] = next; // Publish before another transfer can snapshot the whole map.
+  try { await saveDownloadMap(records); }
+  catch (error) { if (records[episodeId] === next) records[episodeId] = record; throw error; }
+  ++downloadRevision; notify();
+  });
+}
+export async function repairDownload(episodeId: string) {
+  await ensureDownloadsReady();
+  const record = records[episodeId];
+  if (!record) return;
+  const file = await FileSystem.getInfoAsync(getDownloadFileUri(episodeId));
+  if (record.status === "downloading" || record.status === "queued") return;
+  if (record.status === "paused") { await resumeDownload(episodeId); return; }
+  if (record.status === "done" && file.exists && "size" in file && file.size > 0) return;
+  record.status = "error"; record.errorMessage = "Original audio is missing. Tap Retry to download it again.";
+  await saveDownloadMap(records); notify();
+  await retryDownload(episodeId);
 }
 
 export function getDownload(episodeId: string) {
-  return records[episodeId];
+  return (clearing && !records[episodeId]?.archivedAt) || deleting.has(episodeId) ? undefined : records[episodeId];
 }
 
 export function isEpisodeDownloaded(episodeId: string) {
-  return records[episodeId]?.status === "done";
+  return (!clearing || !!records[episodeId]?.archivedAt) && !deleting.has(episodeId) && records[episodeId]?.status === "done";
 }
 
 /* --------------------------------
@@ -131,6 +223,7 @@ export function isEpisodeDownloaded(episodeId: string) {
 -------------------------------- */
 
 function tryStartNext() {
+  if (clearing) return;
   if (active.size >= MAX_ACTIVE) return;
   const nextId = queue.shift();
   if (!nextId) return;
@@ -140,9 +233,12 @@ function tryStartNext() {
 }
 
 async function startDownload(rec: DownloadRecord) {
+  if (clearing || deleting.has(rec.episodeId) || records[rec.episodeId] !== rec) return;
+  const valid = () => records[rec.episodeId] === rec && !clearing && !deleting.has(rec.episodeId);
   try {
     rec.status = "downloading";
     rec.progress = 0;
+    delete rec.errorMessage;
     notify();
 
     // Sanitize filename to remove special characters
@@ -151,12 +247,13 @@ async function startDownload(rec: DownloadRecord) {
     const resumable =
       resumables[rec.episodeId] ??
       FileSystem.createDownloadResumable(
-        rec.audioUrl,
+        getDownloadRequestUrl(rec.audioUrl),
         `${DOWNLOAD_DIR}${sanitizedId}.mp3`,
         {},
         (p) => {
-          const total = p.totalBytesExpectedToWrite || 1;
-          rec.progress = p.totalBytesWritten / total;
+          if (!valid()) return;
+          const total = p.totalBytesExpectedToWrite;
+          rec.progress = total > 0 ? Math.min(1, Math.max(0, p.totalBytesWritten / total)) : 0;
           notify();
         }
       );
@@ -165,17 +262,21 @@ async function startDownload(rec: DownloadRecord) {
     active.add(rec.episodeId);
 
     const result = await resumable.downloadAsync();
-    if (!result?.uri) throw new Error("Download failed");
+    if (!valid()) return;
+    validateDownloadResponse(result);
 
     rec.status = "done";
     rec.progress = 1;
+    rec.downloadedAt ??= Date.now();
     active.delete(rec.episodeId);
     await saveDownloadMap(records);
     notify();
     tryStartNext();
   } catch (e) {
+    if (!valid()) return;
     console.error("DOWNLOAD FAILED:", e);
     rec.status = "error";
+    rec.errorMessage = getDownloadErrorMessage(e);
     active.delete(rec.episodeId);
     await saveDownloadMap(records);
     notify();
@@ -187,28 +288,64 @@ async function startDownload(rec: DownloadRecord) {
    Public actions
 -------------------------------- */
 
-export async function enqueueDownload(podcastId: string, ep: Episode, podcastArtwork?: string) {
+export async function enqueueDownload(
+  podcastId: string,
+  ep: Episode,
+  podcastArtwork?: string,
+  previewPodcast?: Podcast,
+) {
+  const generation = clearGeneration;
+  if (pendingClear) await pendingClear;
   await ensureDownloadsReady();
-  if (records[ep.id]) return;
+  if (generation !== clearGeneration || records[ep.id]) return;
   if (!ep.audioUrl) {
     console.warn("Episode missing audioUrl:", ep.title);
     return;
   }
 
+  const library = await readJson<Record<string, Podcast>>(KEYS.LIBRARY, {});
+  if (generation !== clearGeneration || records[ep.id]) return;
+  const podcast = library[podcastId] ?? (previewPodcast?.id === podcastId ? previewPodcast : undefined);
   const rec: DownloadRecord = {
     episodeId: ep.id,
     podcastId,
     episodeTitle: ep.title,
     audioUrl: ep.audioUrl,
+    episodeUrl: ep.episodeUrl,
     status: "queued",
     progress: 0,
-    podcastArtwork,
+    requestedAt: Date.now(),
+    podcastArtwork: podcastArtwork || podcast?.artworkUrl,
+    podcastTitle: podcast?.title,
+    podcastPublisher: podcast?.publisher,
+    podcastFeedUrl: podcast?.feedUrl,
+    podcastSource: podcast?.source,
+    podcastLanguage: podcast?.language,
+    pubDate: ep.pubDate,
     durationSeconds: ep.durationSeconds,
     duration: ep.duration,
   };
 
   records[ep.id] = rec;
   queue.push(ep.id);
+  await saveDownloadMap(records);
+  notify();
+  tryStartNext();
+}
+
+// Failed native tasks must be replaced, never resumed or duplicated.
+export async function retryDownload(episodeId: string) {
+  const generation = clearGeneration;
+  if (pendingClear) await pendingClear;
+  await ensureDownloadsReady();
+  const previous = records[episodeId];
+  if (generation !== clearGeneration || clearing || deleting.has(episodeId) || previous?.status !== "error") return;
+
+  const rec: DownloadRecord = { ...previous, status: "queued", progress: 0 };
+  delete rec.errorMessage;
+  records[episodeId] = rec; // Fence late callbacks from the failed attempt.
+  delete resumables[episodeId];
+  if (!queue.includes(episodeId)) queue.push(episodeId);
   await saveDownloadMap(records);
   notify();
   tryStartNext();
@@ -246,79 +383,53 @@ export async function resumeDownload(episodeId: string) {
   startDownload(rec);
 }
 
-export async function clearAllDownloads() {
+export async function retainDownloadMetadata(library: Record<string, Podcast>) {
   await ensureDownloadsReady();
-  
-  // Stop all active downloads
-  for (const id of active) {
-    try {
-      const r = resumables[id];
-      if (r) await r.pauseAsync();
-    } catch {}
-  }
-  
-  // Delete all files from storage
-  try {
-    const dirInfo = await FileSystem.getInfoAsync(DOWNLOAD_DIR);
-    if (dirInfo.exists) {
-      const files = await FileSystem.readDirectoryAsync(DOWNLOAD_DIR);
-      for (const file of files) {
-        if (file.endsWith('.mp3')) {
-          await FileSystem.deleteAsync(`${DOWNLOAD_DIR}${file}`);
-          console.log("🗑️ Deleted file:", file);
-        }
-      }
-    }
-  } catch (error) {
-    console.error("Failed to delete files:", error);
-  }
-  
-  records = {};
-  active = new Set();
-  queue = [];
-  resumables = {};
-  
-  await saveDownloadMap({});
-  notify();
+  for (const record of Object.values(records)) { const podcast = library[record.podcastId]; if (podcast) { record.podcastTitle ||= podcast.title; record.podcastPublisher ||= podcast.publisher; record.podcastArtwork ||= podcast.artworkUrl; } }
+  await saveDownloadMap(records); notify();
 }
-
-export async function deleteDownload(episodeId: string) {
-  await ensureDownloadsReady();
-  
-  // Stop download if active
-  if (active.has(episodeId)) {
-    try {
-      const r = resumables[episodeId];
-      if (r) await r.pauseAsync();
-    } catch {}
-    active.delete(episodeId);
-  }
-  
-  // Remove from queue
-  const queueIndex = queue.indexOf(episodeId);
-  if (queueIndex > -1) {
-    queue.splice(queueIndex, 1);
-  }
-  
-  // Delete the actual file from storage
-  const sanitizedId = episodeId.replace(/[:/\\?%*|"<>]/g, '_');
-  try {
-    const filePath = `${DOWNLOAD_DIR}${sanitizedId}.mp3`;
-    const fileInfo = await FileSystem.getInfoAsync(filePath);
-    if (fileInfo.exists) {
-      await FileSystem.deleteAsync(filePath);
-      console.log("🗑️ Deleted file:", filePath);
-    }
-  } catch (error) {
-    console.error("Failed to delete file:", error);
-  }
-  
-  // Remove from records
+/** Low-level deletion remains protected even when called outside a screen. */
+export function clearAllDownloads(beforeDelete?: () => Promise<void>): Promise<void> {
+  if (pendingClear) return pendingClear;
+  clearing = true; ++downloadRevision; ++clearGeneration;
+  const task = (async () => {
+    await ensureDownloadsReady();
+    await assertNoDependentPins(Object.keys(getAllDownloads()), await getAllPins());
+    if (beforeDelete) await beforeDelete();
+    await mutatePins(async map => {
+      const ids = Object.keys(getAllDownloads());
+      await assertNoDependentPins(ids, map);
+      for (const id of ids) await removeAudioRecord(id);
+    });
+  })();
+  pendingClear = task.finally(() => { clearing = false; pendingClear = null; notify(); tryStartNext(); });
+  return pendingClear;
+}
+async function removeAudioRecord(episodeId: string) {
+  if (active.has(episodeId)) { await resumables[episodeId]?.pauseAsync(); active.delete(episodeId); }
+  queue = queue.filter(id => id !== episodeId);
+  const uri = getDownloadFileUri(episodeId);
+  const file = await FileSystem.getInfoAsync(uri);
+  if (file.exists && !Object.keys(records).some(id => id !== episodeId && getDownloadFileUri(id) === uri)) await FileSystem.deleteAsync(uri); // Fail closed; never silently discard a surviving record.
+  const previous = records[episodeId];
   delete records[episodeId];
+  try { await saveDownloadMap(records); }
+  catch (error) { if (!records[episodeId]) records[episodeId] = previous; throw error; }
   delete resumables[episodeId];
-  
-  await saveDownloadMap(records);
-  notify();
+  await clearPlaybackMemory(episodeId);
+}
+export async function deleteDownload(episodeId: string, options?: { includeArchived?: boolean }) {
+  if (deleting.has(episodeId)) return;
+  deleting.add(episodeId); ++downloadRevision;
+  try {
+    await ensureDownloadsReady();
+    if (!records[episodeId]) return;
+    if (records[episodeId].archivedAt && !options?.includeArchived) throw new Error("Archived episodes must be managed from Pin Archive.");
+    await mutatePins(async map => {
+      if (records[episodeId]?.archivedAt && !options?.includeArchived) throw new Error("Archived episodes must be managed from Pin Archive.");
+      await assertNoDependentPins([episodeId], map); await removeAudioRecord(episodeId);
+    });
+  } finally { deleting.delete(episodeId); notify(); tryStartNext(); }
 }
 
 /* --------------------------------
@@ -328,9 +439,8 @@ export function getPlaybackUri(episodeId: string, fallbackRemoteUrl: string): st
   const download = records[episodeId];
   
   // If downloaded and complete, use local file with sanitized name
-  if (download && download.status === "done") {
-    const sanitizedId = episodeId.replace(/[:/\\?%*|"<>]/g, '_');
-    return `${DOWNLOAD_DIR}${sanitizedId}.mp3`;
+  if ((!clearing || !!download?.archivedAt) && !deleting.has(episodeId) && download && download.status === "done") {
+    return getDownloadFileUri(episodeId);
   }
   
   // Otherwise use the remote URL
@@ -338,4 +448,4 @@ export function getPlaybackUri(episodeId: string, fallbackRemoteUrl: string): st
 }
 
 // kick init
-void ensureDownloadsReady();
+void ensureDownloadsReady().catch(error => console.warn("Downloads could not be loaded", error));

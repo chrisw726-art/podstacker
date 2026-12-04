@@ -1,395 +1,341 @@
+import { useEpisodeDeletion } from "../../src/components/EpisodeDeletionDialog";
+import DraggableFlatList from "react-native-draggable-flatlist";
+import { useListPreferences } from "../../src/state/listPreferences";
+import { applyListOrder } from "../../src/lib/listOrder";
+import PullDownControls from "../../src/components/PullDownControls";
 import { getPlaybackUri } from "../../src/state/downloads";
 import * as FileSystem from "expo-file-system/legacy";
 import { View, Text, FlatList, Pressable, Alert, Image } from "react-native";
 import { useTheme } from "../../src/theme/ThemeProvider";
-import { useState, useEffect, useContext } from "react";
-import { 
-  getAllDownloads, 
-  subscribeDownloads, 
-  pauseDownload, 
-  resumeDownload, 
-  clearAllDownloads,
-  deleteDownload,
-  DownloadRecord 
+import { useState, useEffect, useContext, useRef, useMemo } from "react";
+import {
+  getAllDownloads,
+  subscribeDownloads,
+  getDownloadRevision,
+  retryDownload,
+  DownloadRecord,
 } from "../../src/state/downloads";
-import { useRouter } from "expo-router";
+import Swipeable from "react-native-gesture-handler/Swipeable";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KEYS, readJson } from "../../src/lib/storage";
 import { PlayerContext } from "../../src/state/player";
-import Swipeable from 'react-native-gesture-handler/Swipeable';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { startForegroundPolling, startForegroundSubscription } from "../../src/lib/foregroundPolling";
+import { getLibrary, getEpisodesForPodcast, subscribeLibrary } from "../../src/state/library";
+import type { Podcast, Episode } from "../../src/types/podcast";
+import { MetalSurface, MetalPlayButton, MetalButton } from "../../src/components/Metal";
+import {
+  buildDownloadRows, getDownloadStatus, getPodcastMetadata, getDownloadedEpisodeMetadata, formatEpisodeDateAndDuration,
+  DownloadGrouping, DownloadSort,
+} from "../../src/lib/downloadPresentation";
+
+/* --------------------------------
+   Playback progress helpers
+-------------------------------- */
+
+type PlaybackRecord = {
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAt: number;
+};
+
+type PlaybackMap = Record<string, PlaybackRecord>;
+
+async function loadPlaybackMap(): Promise<PlaybackMap> {
+  return readJson<PlaybackMap>(KEYS.PLAYBACK, {});
+}
 
 export default function DownloadsScreen() {
   const theme = useTheme();
-  const router = useRouter();
-  const playerContext = useContext(PlayerContext);
+  const { requestDeleteEpisodes } = useEpisodeDeletion();
+  const player = useContext(PlayerContext);
+  const isPinMode = !!player?.pin;
+  const playbackRequest = useRef(0);
+
+  useEffect(() => () => { ++playbackRequest.current; }, []);
+
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
-  const [, forceUpdate] = useState(0);
+  const [playbackMap, setPlaybackMap] = useState<PlaybackMap>({});
 
+  const [library, setLibrary] = useState<Record<string, Podcast>>({});
+  const [episodeCache, setEpisodeCache] = useState<Record<string, Episode[]>>({});
+  const downloadPodcastIds = [...new Set(downloads.map(item => item.podcastId))].sort().join("\n");
+  const draggingRef = useRef(false), suppressCardTap = useRef(false);
+  const preferences = useListPreferences("downloads");
+  const { sort, grouping } = preferences;
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const scrollOffset = useRef(0), touchY = useRef<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const orderFailure = () => Alert.alert("Order not saved", "Please try moving the item again.");
 
-  useEffect(() => {
-    const updateDownloads = () => {
-      const map = getAllDownloads();
-      const list = Object.values(map).sort((a, b) => {
-        const order: Record<string, number> = { 
-          downloading: 0, 
-          queued: 1, 
-          done: 2, 
-          paused: 3, 
-          error: 4, 
-          idle: 5 
-        };
-        return order[a.status] - order[b.status];
-      });
-      setDownloads(list);
-    };
+  useEffect(() => startForegroundSubscription({
+    read: async () => {
+      const ids = downloadPodcastIds.split("\n").filter(Boolean);
+      const [map, episodes] = await Promise.all([
+        getLibrary(),
+        Promise.all(ids.map(async id => [id, await getEpisodesForPodcast(id)] as const)),
+      ]);
+      return { map, episodes };
+    },
+    apply: ({ map, episodes }) => {
+      setLibrary(map);
+      setEpisodeCache(Object.fromEntries(episodes));
+    },
+    subscribe: subscribeLibrary,
+  }), [downloadPodcastIds]);
 
-    updateDownloads();
-    const unsubscribe = subscribeDownloads(updateDownloads);
-    return () => {
-      unsubscribe();
-    };
-  }, []);
+  /* -----------------------------
+     Download list subscription
+  ----------------------------- */
 
-    // Force re-render when player state changes
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (playerContext?.playing) {
-        forceUpdate(prev => prev + 1);
-      }
-    }, 500);
-    
-    return () => clearInterval(interval);
-  }, [playerContext?.playing]);
+  useEffect(() => startForegroundSubscription({
+    read: () => Object.values(getAllDownloads()),
+    apply: setDownloads,
+    subscribe: subscribeDownloads,
+  }), []);
 
+  /* -----------------------------
+     Playback persistence
+  ----------------------------- */
 
-  const handleClearAll = () => {
-    Alert.alert(
-      "Clear All Downloads",
-      `Are you sure you want to clear all ${downloads.length} downloads? This cannot be undone.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        { 
-          text: "Clear All", 
-          style: "destructive",
-          onPress: async () => {
-            await clearAllDownloads();
-          }
-        }
-      ]
-    );
+  useEffect(() => startForegroundPolling({
+    read: loadPlaybackMap,
+    apply: setPlaybackMap,
+    intervalMs: 1000,
+  }), []);
+
+  /* -----------------------------
+     Helpers
+  ----------------------------- */
+
+  const getProgress = (episodeId: string) => {
+    if (
+      !isPinMode &&
+      player?.episode?.id === episodeId &&
+      player.durationSeconds > 0
+    ) {
+      return Math.min(
+        1,
+        player.positionSeconds / player.durationSeconds
+      );
+    }
+
+    const rec = playbackMap[episodeId];
+    if (!rec || !rec.durationSeconds) return 0;
+    return Math.min(1, rec.positionSeconds / rec.durationSeconds);
   };
 
-  const handlePlayPausePress = async (item: DownloadRecord) => {
-  if (!playerContext) return;
-  
-  const isCurrentEpisode = playerContext.episode?.id === item.episodeId;
-  
-  if (isCurrentEpisode && playerContext.playing) {
-    playerContext.pause();
-  } else if (isCurrentEpisode && !playerContext.playing) {
-    playerContext.resume();
-  } else {
-    // Play directly from downloads using local file
-    const localUri = `${FileSystem.documentDirectory}podstacker/${item.episodeId}.mp3`;
-    
-    // Create minimal episode and podcast objects for player
+  const episodeMetadata = (item: DownloadRecord) => getDownloadedEpisodeMetadata(
+    item, episodeCache[item.podcastId] ?? [],
+    !player?.pin && player?.episode ? {
+      episodeId: player.episode.id, podcastId: player.episode.podcastId,
+      durationSeconds: player.durationSeconds, pubDate: player.episode.pubDate,
+    } : undefined,
+    playbackMap[item.episodeId]?.durationSeconds,
+  );
+
+  const handleDelete = async (episodeId: string) => {
+    ++playbackRequest.current;
+    await requestDeleteEpisodes([episodeId]);
+  };
+
+  const handlePlayPause = async (item: DownloadRecord) => {
+    if (!player) return;
+    const request = ++playbackRequest.current;
+    const revision = getDownloadRevision();
+
+    // The provider replaces a pin session atomically. Only full-episode mode
+    // can take the pause/resume shortcut, including for the SAME episode.
+    const isCurrent = !player.pin && player.episode?.id === item.episodeId;
+
+    if (isCurrent && player.playing) {
+      player.pause();
+      return;
+    }
+
+    if (isCurrent && !player.playing) {
+      player.resume();
+      return;
+    }
+
+    let uri = getPlaybackUri(item.episodeId, item.audioUrl);
+
+    if (
+      typeof FileSystem.documentDirectory === "string" &&
+      uri.startsWith(FileSystem.documentDirectory)
+    ) {
+      const info = await FileSystem.getInfoAsync(uri);
+      if (request !== playbackRequest.current || revision !== getDownloadRevision()) return;
+      if (!info.exists) {
+        await player.release();
+        if (request !== playbackRequest.current || revision !== getDownloadRevision()) return;
+        // Keep missing-source metadata and Pins available for recovery.
+        if (request !== playbackRequest.current || revision !== getDownloadRevision()) return;
+        uri = item.audioUrl;
+      }
+    }
+
+    const resolved = episodeMetadata(item);
     const episode = {
       id: item.episodeId,
       title: item.episodeTitle,
       audioUrl: item.audioUrl,
-      durationSeconds: item.durationSeconds,
+      episodeUrl: item.episodeUrl ?? (episodeCache[item.podcastId] ?? []).find(candidate => candidate.id === item.episodeId && candidate.podcastId === item.podcastId)?.episodeUrl,
+      durationSeconds: resolved.durationSeconds,
       duration: item.duration,
       description: "",
-      pubDate: "",
+      pubDate: resolved.pubDate,
       podcastId: item.podcastId,
     };
-    
-    const podcast = {
+
+    const podcast = library[item.podcastId] ?? {
       id: item.podcastId,
-      title: "", 
+      title: item.podcastTitle || "",
       artworkUrl: item.podcastArtwork || "",
-      feedUrl: "",
-      source: "apple" as const,
+      feedUrl: item.podcastFeedUrl ?? "",
+      source: item.podcastSource ?? "apple" as const,
+      language: item.podcastLanguage,
       addedAt: Date.now(),
     };
-    
-    playerContext.play(podcast, episode, localUri);
-  }
-};
 
-
-  const handleDownloadPress = (item: DownloadRecord) => {
-    if (item.status === "downloading") {
-      pauseDownload(item.episodeId);
-    } else if (item.status === "paused" || item.status === "error") {
-      resumeDownload(item.episodeId);
-    } else if (item.status === "done") {
-      handlePlayPausePress(item);
-    }
+    if (request !== playbackRequest.current || revision !== getDownloadRevision()) return;
+    await player.play(podcast, episode, uri);
   };
 
-  const formatDuration = (seconds?: number, durationString?: string) => {
-    // Try using seconds first
-    if (seconds) {
-      const hours = Math.floor(seconds / 3600);
-      const minutes = Math.floor((seconds % 3600) / 60);
-      
-      if (hours > 0) {
-        return `${hours}h ${minutes}m`;
-      }
-      return `${minutes}m`;
-    }
-    
-    // If no seconds, try parsing the duration string (format like "1:23:45" or "23:45")
-    if (durationString) {
-      const parts = durationString.split(':').map(Number);
-      if (parts.length === 3) {
-        // Format: H:MM:SS
-        return `${parts[0]}h ${parts[1]}m`;
-      } else if (parts.length === 2) {
-        // Format: MM:SS
-        return `${parts[0]}m`;
-      }
-    }
-    
-    return ""; // Return empty if no duration available
-  };
-
-  const renderRightActions = (episodeId: string) => {
-    return (
-      <View
-        style={{
-          backgroundColor: theme.error,
-          justifyContent: 'center',
-          alignItems: 'flex-end',
-          paddingRight: 20,
-          borderRadius: 14,
-          marginLeft: 8,
-        }}
-      >
-        <Text style={{ color: '#ffffff', fontWeight: '700', fontSize: 16 }}>
-          Delete
-        </Text>
-      </View>
-    );
-  };
-
-  const handleDelete = (episodeId: string) => {
-  if (playerContext?.episode?.id === episodeId) {
-    playerContext.release();
-  }
-  deleteDownload(episodeId);
-};
-
-
-  if (downloads.length === 0) {
-    return (
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: theme.appBackground,
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 20,
-        }}
-      >
-        <Text style={{ color: theme.textSecondary, fontSize: 16 }}>
-          No downloads yet.
-        </Text>
-        <Text style={{ color: theme.textTertiary, fontSize: 14, marginTop: 8, textAlign: "center" }}>
-          Download episodes from podcast pages to listen offline.
-        </Text>
-      </View>
-    );
-  }
+  const presentation = useMemo(
+    () => buildDownloadRows(sort === "manual" ? applyListOrder(downloads, preferences.order, item => item.episodeId) : downloads, sort, grouping, library),
+    [downloads, sort, grouping, library, preferences.order],
+  );
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <View style={{ flex: 1, backgroundColor: theme.appBackground, padding: 12 }}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 12,
-          }}
-        >
-          <Text
-            style={{
-              color: theme.textPrimary,
-              fontSize: 18,
-              fontWeight: "700",
-            }}
-          >
-            Downloads
-          </Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ color: theme.textSecondary, fontSize: 14 }}>
-              {downloads.length} {downloads.length === 1 ? "episode" : "episodes"}
-            </Text>
-            <Pressable
-              onPress={handleClearAll}
-              style={{
-                paddingVertical: 6,
-                paddingHorizontal: 12,
-                borderRadius: 12,
-                backgroundColor: theme.error,
-              }}
-            >
-              <Text style={{ color: "#ffffff", fontWeight: "600", fontSize: 13 }}>
-                Clear All
-              </Text>
-            </Pressable>
+      <View style={{ flex: 1, backgroundColor: theme.appBackground, paddingHorizontal: 10, paddingTop: 0 }}>
+        <PullDownControls open={controlsOpen} onChange={setControlsOpen}>
+        <View style={{ flexDirection: "row", gap: 7, marginBottom: 8 }}>
+          <View style={{ flex: 1 }}>
+            <MetalButton
+              label={sort === "manual" ? "Custom order" : sort === "oldest" ? "Oldest first" : "Newest first"}
+              onPress={() => void preferences.setSort(sort === "oldest" ? "newest" : "oldest").catch(orderFailure)}
+              testID="downloads-sort"
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <MetalButton
+              label={"Group: " + (grouping === "off" ? "Off" : grouping === "podcast" ? "Podcast" : "Publisher")}
+              onPress={() => void preferences.setGrouping(grouping === "off" ? "podcast" : grouping === "podcast" ? "publisher" : "off").catch(orderFailure)}
+              testID="downloads-group"
+            />
           </View>
         </View>
+        </PullDownControls>
 
-        <FlatList
-          data={downloads}
-          keyExtractor={(item) => item.episodeId}
-          contentContainerStyle={{ paddingBottom: 24 }}
-          ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
-          renderItem={({ item }) => {
-            const isCurrentEpisode = playerContext?.episode?.id === item.episodeId;
-            const isPlaying = isCurrentEpisode && playerContext?.playing;
-            
+        <DraggableFlatList
+          data={presentation.rows}
+          containerStyle={{ flex: 1 }}
+          activationDistance={8}
+          onDragBegin={() => { draggingRef.current = true; suppressCardTap.current = true; setDragging(true); touchY.current = null; }}
+          onDragEnd={({ data, from, to }) => { draggingRef.current = false; setDragging(false); if (from !== to) void preferences.saveOrder(data.filter(row => row.kind === "download").map(row => row.kind === "download" ? row.record.episodeId : "")).catch(orderFailure); }}
+          onScrollOffsetChange={offset => { scrollOffset.current = offset; }}
+          onTouchStart={event => { touchY.current = scrollOffset.current <= 0 && !dragging ? event.nativeEvent.pageY : null; }}
+          onTouchMove={event => { if (touchY.current !== null && !dragging && scrollOffset.current <= 0 && event.nativeEvent.pageY - touchY.current > 48) { setControlsOpen(true); touchY.current = null; } }}
+          onTouchEnd={() => { touchY.current = null; }}
+          keyExtractor={item => item.key}
+          contentContainerStyle={{ paddingBottom: 16 }}
+          ItemSeparatorComponent={() => <View style={{ height: 7 }} />}
+          ListEmptyComponent={
+            <View style={{ paddingVertical: 24, alignItems: "center" }}>
+              <Text style={{ color: theme.textSecondary, fontSize: 14 }}>No downloads yet.</Text>
+              <Text style={{ color: theme.textTertiary, fontSize: 12, marginTop: 5 }}>Download an episode from its podcast page.</Text>
+            </View>
+          }
+          renderItem={({ item, drag, isActive }) => {
+            if (item.kind === "heading") {
+              return (
+                <View testID={"downloads-heading-" + item.key} style={{ paddingTop: item.level === "status" ? 7 : 5, paddingBottom: 1 }}>
+                  <Text style={{ color: theme.textPrimary, fontSize: item.level === "status" ? 14 : 13, fontWeight: "700" }}>{item.title}</Text>
+                  {item.detail && <Text style={{ color: theme.textTertiary, fontSize: 10, marginTop: 2 }}>{item.detail}</Text>}
+                </View>
+              );
+            }
+            const record = item.record;
+            const progress = getProgress(record.episodeId);
+            const isPlaying = !isPinMode && player?.episode?.id === record.episodeId && player.playing;
+            const metadata = getPodcastMetadata(record, library);
+            const resolved = episodeMetadata(record);
+            const transferProgress = Math.min(1, Math.max(0, record.progress || 0));
+            const barProgress = record.status === "done" ? progress : transferProgress;
+
             return (
               <Swipeable
-                renderRightActions={() => renderRightActions(item.episodeId)}
-                onSwipeableOpen={() => handleDelete(item.episodeId)}
-                overshootRight={false}
-              >
-                <Pressable
-                  onPress={() => handleDownloadPress(item)}
-                  style={{
-                    backgroundColor: theme.surface,
-                    padding: 12,
-                    borderRadius: 14,
-                    flexDirection: "row",
-                    alignItems: "center",
-                  }}
-                >
-                  <View
-                    style={{
-                      width: 65,
-                      height: 65,
-                      borderRadius: 10,
-                      overflow: "hidden",
-                      backgroundColor: theme.surfaceVariant,
-                      marginRight: 12,
-                    }}
+                renderRightActions={() => (
+                  <Pressable
+                    onPress={event => { event?.stopPropagation?.(); return handleDelete(record.episodeId); }}
+                    style={{ backgroundColor: theme.error, justifyContent: "center", alignItems: "center", width: 78, borderRadius: 15, marginLeft: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={"Delete " + record.episodeTitle}
                   >
-                    {item.podcastArtwork ? (
-                      <Image
-                        source={{ uri: item.podcastArtwork }}
-                        style={{ width: 65, height: 65 }}
-                      />
-                    ) : (
-                      <View
-                        style={{
-                          width: 65,
-                          height: 65,
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <Text style={{ color: theme.textTertiary, fontWeight: "700", fontSize: 20 }}>
-                          🎧
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={{ flex: 1 }}>
-                    <Text
-                      style={{
-                        color: theme.textPrimary,
-                        fontWeight: "700",
-                        fontSize: 16,
-                        marginBottom: 4,
-                      }}
-                      numberOfLines={2}
-                    >
-                      {item.episodeTitle}
-                    </Text>
-
-                    {/* Duration and Progress Row */}
+                    <Text style={{ color: "#fff", fontWeight: "700", fontSize: 12 }}>Delete</Text>
+                  </Pressable>
+                )}
+                overshootRight={false}
+                enabled={!isActive}
+              >
+                <Pressable accessible={false} testID={"download-drag-" + record.episodeId}
+                  onPressIn={() => { if (!draggingRef.current) suppressCardTap.current = false; }}
+                  onPress={() => {
+                    if (record.status === "done" && !draggingRef.current && !suppressCardTap.current) {
+                      void handlePlayPause(record).catch(() => Alert.alert("Could not play", "Please try this episode again."));
+                    }
+                  }}
+                  onLongPress={preferences.loaded ? () => { suppressCardTap.current = true; drag(); } : undefined}
+                  delayLongPress={350} disabled={isActive}>
+                <MetalSurface testID={"download-card-" + record.episodeId} style={{ borderRadius: 16, borderWidth: isActive ? 1 : 0, borderColor: theme.brandPrimary, opacity: isActive ? 0.92 : 1 }} contentStyle={{ borderRadius: 15, padding: 8 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center" }}>
                     <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        marginTop: 4,
-                      }}
+                      testID={"download-artwork-" + record.episodeId}
+                      style={{ width: 72, height: 72, flexShrink: 0, borderRadius: 10, overflow: "hidden", backgroundColor: theme.surfaceVariant, marginRight: 10, borderWidth: 1, borderColor: "rgba(255,255,255,0.12)" }}
                     >
-                      {/* Duration on left */}
-                      {item.status === "done" ? (
-                        <Text style={{ color: theme.textSecondary, fontSize: 13 }}>
-                          {formatDuration(item.durationSeconds, item.duration)}
-                        </Text>
+                      {record.podcastArtwork ? (
+                        <Image source={{ uri: record.podcastArtwork }} style={{ width: 72, height: 72 }} accessibilityLabel={metadata.title + " artwork"} />
                       ) : (
-                        <Text
-                          style={{
-                            color: theme.brandPrimary,
-                            fontSize: 13,
-                            fontWeight: "600",
-                          }}
-                        >
-                          {item.status === "downloading" && `Downloading ${Math.round(item.progress * 100)}%`}
-                          {item.status === "queued" && "Queued"}
-                          {item.status === "paused" && "Paused"}
-                          {item.status === "error" && "Error - Tap to retry"}
-                        </Text>
-                      )}
-
-                      {/* Percent listened on right */}
-                      {item.status === "done" && (
-                        <Text style={{ color: theme.textTertiary, fontSize: 13 }}>
-                          0% listened
-                        </Text>
+                        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+                          <Text style={{ fontSize: 22 }}>🎧</Text>
+                        </View>
                       )}
                     </View>
-
-                    {/* Progress Bar for downloading */}
-                    {(item.status === "downloading" || item.status === "queued") && (
-                      <View
-                        style={{
-                          height: 4,
-                          backgroundColor: theme.surfaceVariant,
-                          borderRadius: 2,
-                          marginTop: 8,
-                          overflow: "hidden",
-                        }}
-                      >
-                        <View
-                          style={{
-                            height: "100%",
-                            width: `${item.progress * 100}%`,
-                            backgroundColor: theme.brandPrimary,
-                            borderRadius: 2,
-                          }}
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ color: theme.textPrimary, fontSize: 14, lineHeight: 17, fontWeight: "700" }} numberOfLines={2}>{record.episodeTitle}</Text>
+                      <Text style={{ color: theme.textSecondary, fontSize: 11, lineHeight: 14, marginTop: 3 }} numberOfLines={1}>
+                        {metadata.title}{metadata.publisher ? " · " + metadata.publisher : ""}
+                      </Text>
+                      <Text style={{ color: record.status === "done" ? theme.textTertiary : theme.brandPrimary, fontSize: 10, lineHeight: 13, marginTop: 3 }} numberOfLines={1}>
+                        {record.status === "done"
+                          ? formatEpisodeDateAndDuration(resolved.pubDate, resolved.durationSeconds)
+                          : getDownloadStatus(record)}
+                      </Text>
+                    </View>
+                    {record.status === "error" && (
+                      <View style={{ marginLeft: 8, flexShrink: 0 }}>
+                        <MetalButton label="Retry" testID={"download-retry-" + record.episodeId} accessibilityLabel={"Retry download " + record.episodeTitle}
+                          onPress={event => { event?.stopPropagation?.(); void retryDownload(record.episodeId).catch(() => Alert.alert("Could not retry", "Please check your connection and phone storage, then try again.")); }} />
+                      </View>
+                    )}
+                    {record.status === "done" && (
+                      <View style={{ marginLeft: 8, flexShrink: 0 }}>
+                        <MetalPlayButton
+                          playing={!!isPlaying}
+                          onPress={event => { event?.stopPropagation?.(); return handlePlayPause(record); }}
+                          size={48}
+                          testID={"download-play-" + record.episodeId}
+                          accessibilityLabel={(isPlaying ? "Pause " : "Play ") + record.episodeTitle}
                         />
                       </View>
                     )}
                   </View>
-
-                  {item.status === "done" && (
-                    <Pressable
-                      onPress={() => handlePlayPausePress(item)}
-                      style={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 22,
-                        backgroundColor: theme.brandPrimary,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        marginLeft: 12,
-                      }}
-                    >
-                      <Text style={{ color: "#ffffff", fontSize: 18 }}>
-                        {isPlaying ? "⏸" : "▶"}
-                      </Text>
-                    </Pressable>
-                  )}
-                </Pressable>
+                  {record.status === "error" && <Text testID={"download-error-" + record.episodeId} numberOfLines={2} style={{ color: theme.error, fontSize: 11, lineHeight: 14, marginTop: 6 }}>{record.errorMessage || "Tap Retry to try this episode again."}</Text>}
+                  <View style={{ height: 3, borderRadius: 2, backgroundColor: theme.divider, marginTop: 6, overflow: "hidden" }}>
+                    <View testID={"download-progress-" + record.episodeId} style={{ height: "100%", width: (barProgress * 100 + "%") as `${number}%`, backgroundColor: theme.brandPrimary }} />
+                  </View>
+                </MetalSurface></Pressable>
               </Swipeable>
             );
           }}

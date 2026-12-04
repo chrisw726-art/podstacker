@@ -1,3 +1,5 @@
+import { Ionicons } from "@expo/vector-icons";
+import { MetalSurface, MetalButton } from "../../src/components/Metal";
 import { useEffect, useState } from "react";
 import { FlatList, Pressable, Text, TextInput, View, ScrollView, Image } from "react-native";
 import { useRouter } from "expo-router";
@@ -5,20 +7,17 @@ import { searchApplePodcasts } from "../../src/lib/directories/apple";
 import { addToLibrary, getLibrary } from "../../src/state/library";
 import { useTheme } from "../../src/theme/ThemeProvider";
 import { Podcast } from "../../src/types/podcast";
+import LocalDiscovery from "../../src/components/localDiscovery";
+import CountryDiscovery from "../../src/components/countryDiscovery";
+import { rememberPodcastPreview } from "../../src/state/podcastPreview";
 
-type Tab = "category" | "podcast" | "country";
+type Tab = "category" | "podcast" | "country" | "local";
 type ViewMode = "grid" | "results";
 
 interface Category {
   id: string;
   name: string;
   icon: string;
-}
-
-interface Country {
-  id: string;
-  name: string;
-  flag: string;
 }
 
 const CATEGORIES: Category[] = [
@@ -38,16 +37,7 @@ const CATEGORIES: Category[] = [
   { id: "biohacking", name: "Biohacking", icon: "🧪" },
 ];
 
-const COUNTRIES: Country[] = [
-  { id: "us", name: "United States", flag: "🇺🇸" },
-  { id: "pl", name: "Poland", flag: "🇵🇱" },
-  { id: "gb", name: "United Kingdom", flag: "🇬🇧" },
-  { id: "de", name: "Germany", flag: "🇩🇪" },
-  { id: "jp", name: "Japan", flag: "🇯🇵" },
-  { id: "fr", name: "France", flag: "🇫🇷" },
-  { id: "ca", name: "Canada", flag: "🇨🇦" },
-  { id: "au", name: "Australia", flag: "🇦🇺" },
-];
+const CATEGORY_ICONS = { science: "flask-outline", history: "time-outline", technology: "hardware-chip-outline", health: "fitness-outline", business: "briefcase-outline", education: "school-outline", truecrime: "search-outline", society: "people-outline", arts: "color-palette-outline", news: "newspaper-outline", sports: "trophy-outline", fiction: "book-outline", peptides: "medkit-outline", biohacking: "pulse-outline" } as const;
 
 export default function SearchScreen() {
   const theme = useTheme();
@@ -55,14 +45,13 @@ export default function SearchScreen() {
   
   // Tab state
   const [activeTab, setActiveTab] = useState<Tab>("category");
+  const [countryNested, setCountryNested] = useState(false);
   
-  // Category/Country view mode
+  // Category view mode
   const [categoryViewMode, setCategoryViewMode] = useState<ViewMode>("grid");
-  const [countryViewMode, setCountryViewMode] = useState<ViewMode>("grid");
   
-  // Selected category/country
+  // Selected category
   const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
-  const [selectedCountry, setSelectedCountry] = useState<Country | null>(null);
   
   // Search state (for Podcast tab)
   const [query, setQuery] = useState("");
@@ -132,6 +121,14 @@ export default function SearchScreen() {
     });
   }
 
+  function openDiscoveryPodcast(podcast: Podcast, discovery: "country" | "local") {
+    rememberPodcastPreview(podcast);
+    router.push({
+      pathname: "/podcast/[podcastId]",
+      params: { podcastId: encodeURIComponent(podcast.id), discovery },
+    });
+  }
+
   /* -----------------------------
      Category actions
   -------------------------------- */
@@ -157,30 +154,6 @@ export default function SearchScreen() {
   }
 
   /* -----------------------------
-     Country actions
-  -------------------------------- */
-  async function selectCountry(country: Country) {
-    setSelectedCountry(country);
-    setCountryViewMode("results");
-    setPinnedPodcast(null);
-    
-    try {
-      const results = await searchApplePodcasts(country.name);
-      setResults(results);
-    } catch (error) {
-      console.error("Country search error:", error);
-      setResults([]);
-    }
-  }
-
-  function backToCountryGrid() {
-    setCountryViewMode("grid");
-    setSelectedCountry(null);
-    setPinnedPodcast(null);
-    setResults([]);
-  }
-
-  /* -----------------------------
      Find Similar
   -------------------------------- */
   async function findSimilar(podcast: Podcast) {
@@ -201,32 +174,32 @@ export default function SearchScreen() {
     const tabs: { key: Tab; label: string }[] = [
       { key: "category", label: "Category" },
       { key: "podcast", label: "Podcast" },
-      { key: "country", label: "Country" },
+      { key: "country", label: "Countries" },
+      { key: "local", label: "Local" },
     ];
 
     return (
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "flex-end",
-          marginBottom: -8,
-          gap: 4,
-        }}
-      >
+      <MetalSurface style={{ marginBottom: 16 }} contentStyle={{ flexDirection: "row", padding: 4, gap: 4 }}>
         {tabs.map((tab) => {
           const isActive = activeTab === tab.key;
           return (
             <Pressable
               key={tab.key}
               onPress={() => setActiveTab(tab.key)}
+              accessibilityRole="tab"
+              accessibilityLabel={tab.key === "local" ? "Local Podcasts" : tab.label}
+              testID={"search-folder-" + tab.key}
+              accessibilityState={{ selected: isActive }}
               style={{
   flex: 1,
-  paddingVertical: isActive ? 12 : 8,
-  paddingHorizontal: isActive ? 18 : 14,
-  borderTopLeftRadius: 12,
-  borderTopRightRadius: 12,
-  backgroundColor: isActive ? theme.surface : theme.surface,
-  transform: [{ translateY: isActive ? -4 : 0 }],
+  minHeight: 44,
+  paddingVertical: 11,
+  paddingHorizontal: 4,
+  borderRadius: 12,
+  borderWidth: 1,
+  borderColor: isActive ? theme.brandPrimary + "66" : "transparent",
+  backgroundColor: isActive ? theme.brandPrimary + "18" : "transparent",
+  
   alignItems: "center",
 }}
 
@@ -235,7 +208,7 @@ export default function SearchScreen() {
                 style={{
 color: isActive ? theme.brandPrimary : theme.textPrimary,
                   fontWeight: isActive ? "700" : "500",
-                  fontSize: isActive ? 15 : 13,
+                  fontSize: 12,
                 }}
               >
                 {tab.label}
@@ -243,7 +216,7 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
             </Pressable>
           );
         })}
-      </View>
+      </MetalSurface>
     );
   }
 
@@ -257,36 +230,20 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
   ) {
     return (
       <View style={{ marginBottom: 16 }}>
-        <Pressable
-          onPress={onBack}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            marginBottom: 12,
-            gap: 4,
-          }}
-        >
-          <Text style={{ color: theme.brandPrimary, fontSize: 16 }}>←</Text>
-          <Text style={{ color: theme.brandPrimary, fontSize: 14, fontWeight: "600" }}>
-            Back
-          </Text>
-        </Pressable>
+        <View style={{ alignSelf: "flex-start", marginBottom: 12 }}><MetalButton onPress={onBack}  label="Back" icon="chevron-back" /></View>
 
-        <View
-          style={{
-            backgroundColor: theme.surface,
+        <MetalSurface  contentStyle={{
             padding: 16,
             borderRadius: 12,
             flexDirection: "row",
             alignItems: "center",
             gap: 12,
-          }}
-        >
+          }}>
           <Text style={{ fontSize: 28 }}>{icon}</Text>
           <Text style={{ color: theme.textPrimary, fontSize: 18, fontWeight: "700" }}>
             {name}
           </Text>
-        </View>
+        </MetalSurface>
       </View>
     );
   }
@@ -312,27 +269,12 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
           🔍 Finding Similar
         </Text>
 
-        <View
-          style={{
-            backgroundColor: theme.brandPrimary + "30",
-            padding: 14,
-            borderRadius: 12,
-            borderWidth: 2,
-            borderColor: theme.brandPrimary,
-            shadowColor: theme.brandPrimary,
-            shadowOffset: { width: 0, height: 0 },
-            shadowOpacity: 0.4,
-            shadowRadius: 8,
-            elevation: 8,
-            flexDirection: "row",
-            gap: 12,
-          }}
-        >
+        <MetalSurface style={{ borderColor: theme.brandPrimary, borderWidth: 1, borderRadius: 20 }} contentStyle={{ padding: 14, flexDirection: "row", gap: 12 }}>
           {/* Thumbnail */}
           {pinnedPodcast.artworkUrl ? (
             <Image
               source={{ uri: pinnedPodcast.artworkUrl }}
-              style={{ width: 60, height: 60, borderRadius: 8 }}
+              style={{ width: 64, height: 64, borderRadius: 12 }}
             />
           ) : (
             <View
@@ -350,7 +292,7 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
           )}
 
           {/* Content */}
-          <View style={{ flex: 1, justifyContent: "center" }}>
+          <View style={{ flex: 1, minWidth: 0, justifyContent: "center" }}>
             <Pressable onPress={() => goToPodcastDetail(pinnedPodcast)}>
               <Text style={{ color: theme.textPrimary, fontWeight: "700", fontSize: 15 }}>
                 {pinnedPodcast.title}
@@ -363,22 +305,9 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
 
           {/* Button */}
           {!already && (
-            <Pressable
-              onPress={() => add(pinnedPodcast)}
-              style={{
-                backgroundColor: theme.brandPrimary,
-                paddingVertical: 8,
-                paddingHorizontal: 12,
-                borderRadius: 8,
-                alignSelf: "center",
-              }}
-            >
-              <Text style={{ color: theme.textPrimary, fontSize: 12, fontWeight: "700" }}>
-                ADD
-              </Text>
-            </Pressable>
+            <MetalButton onPress={() => add(pinnedPodcast)}  label="Add" icon="add" />
           )}
-        </View>
+        </MetalSurface>
       </View>
     );
   }
@@ -406,15 +335,12 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
         renderItem={({ item }) => {
           const already = inLibrary(item.id);
           return (
-            <View
-              style={{
-                backgroundColor: theme.surface,
+            <MetalSurface  contentStyle={{
                 padding: 12,
                 borderRadius: 12,
                 flexDirection: "row",
                 gap: 12,
-              }}
-            >
+              }}>
               {/* Thumbnail */}
               {item.artworkUrl ? (
                 <Image
@@ -451,41 +377,10 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
               {/* Buttons stacked */}
               <View style={{ justifyContent: "center", gap: 4 }}>
                 {!already && (
-                  <Pressable
-                    onPress={() => add(item)}
-                    style={{
-                      backgroundColor: theme.brandPrimary,
-                
-                      paddingVertical: 4,
-                      paddingHorizontal: 8,
-                      borderRadius: 4,
-                      minWidth: 55,
-                      alignItems: "center",
-                    }}
-                  >
-                    <Text style={{ color: theme.textPrimary, fontSize: 10, fontWeight: "700" }}>
-                      ADD
-                    </Text>
-                  </Pressable>
+                  <MetalButton onPress={() => add(item)}  label="Add" icon="add" />
                 )}
                 
-                <Pressable
-                  onPress={() => findSimilar(item)}
-                  style={{
-                    backgroundColor: theme.surface,
-                    borderWidth: 1,
-                    borderColor: theme.brandPrimary,
-                    paddingVertical: 4,
-                    paddingHorizontal: 8,
-                    borderRadius: 4,
-                    minWidth: 55,
-                    alignItems: "center",
-                  }}
-                >
-                  <Text style={{ color: theme.brandPrimary, fontSize: 10, fontWeight: "700" }}>
-                    Similar
-                  </Text>
-                </Pressable>
+                <MetalButton onPress={() => findSimilar(item)}  label="Similar" icon="sparkles-outline" />
 
                 {already && (
                   <Text style={{ color: theme.textSecondary, fontSize: 11, textAlign: "center" }}>
@@ -493,7 +388,7 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
                   </Text>
                 )}
               </View>
-            </View>
+            </MetalSurface>
           );
         }}
       />
@@ -514,19 +409,20 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
           }}
         >
           {CATEGORIES.map((cat) => (
-            <Pressable
+            <MetalSurface key={cat.id} style={{ width: "47%", flexGrow: 1 }} contentStyle={{ padding: 0 }}><Pressable
               key={cat.id}
               onPress={() => selectCategory(cat)}
               style={{
-                width: "47%",
-                backgroundColor: theme.surface,
-                padding: 20,
+                width: "100%",
+                minHeight: 124,
+                backgroundColor: "transparent",
+                padding: 18,
                 borderRadius: 12,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <Text style={{ fontSize: 32, marginBottom: 8 }}>{cat.icon}</Text>
+              <View style={{ width: 54, height: 54, borderRadius: 17, backgroundColor: theme.surfaceVariant, borderWidth: 1, borderColor: theme.divider, alignItems: "center", justifyContent: "center", marginBottom: 12 }}><Ionicons name={CATEGORY_ICONS[cat.id as keyof typeof CATEGORY_ICONS]} size={28} color={theme.brandPrimary} /></View>
               <Text
                 style={{
                   color: theme.textSecondary,
@@ -536,51 +432,7 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
               >
                 {cat.name}
               </Text>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
-    );
-  }
-
-  /* -----------------------------
-     Render country grid
-  -------------------------------- */
-  function renderCountryGrid() {
-    return (
-      <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: 12,
-          }}
-        >
-          {COUNTRIES.map((country) => (
-            <Pressable
-              key={country.id}
-              onPress={() => selectCountry(country)}
-              style={{
-                width: "47%",
-                backgroundColor: theme.surface,
-                padding: 20,
-                borderRadius: 12,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ fontSize: 40, marginBottom: 8 }}>{country.flag}</Text>
-              <Text
-                style={{
-                  color: theme.textSecondary,
-                  fontWeight: "600",
-                  fontSize: 13,
-                  textAlign: "center",
-                }}
-              >
-                {country.name}
-              </Text>
-            </Pressable>
+            </Pressable></MetalSurface>
           ))}
         </View>
       </ScrollView>
@@ -609,27 +461,6 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
   }
 
   /* -----------------------------
-     Render Country tab content
-  -------------------------------- */
-  function renderCountryTab() {
-    if (countryViewMode === "grid") {
-      return renderCountryGrid();
-    }
-
-    return (
-      <View style={{ flex: 1 }}>
-        {selectedCountry && renderResultsHeader(
-          selectedCountry.flag,
-          selectedCountry.name,
-          backToCountryGrid
-        )}
-        {renderPinnedPodcast()}
-        {renderPodcastList()}
-      </View>
-    );
-  }
-
-  /* -----------------------------
      Render Podcast tab (direct search)
   -------------------------------- */
   function renderPodcastTab() {
@@ -639,9 +470,12 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
           value={query}
           onChangeText={setQuery}
           placeholder="Search podcasts..."
+          accessibilityLabel="Search podcasts"
           placeholderTextColor={theme.textSecondary}
           style={{
-            backgroundColor: theme.surface,
+            backgroundColor: theme.surfaceVariant,
+            borderWidth: 1,
+            borderColor: theme.divider,
             color: theme.textPrimary,
             padding: 14,
             borderRadius: 12,
@@ -668,15 +502,12 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
           renderItem={({ item }) => {
             const already = inLibrary(item.id);
             return (
-              <View
-                style={{
-                  backgroundColor: theme.surface,
+              <MetalSurface  contentStyle={{
                   padding: 12,
                   borderRadius: 12,
                   flexDirection: "row",
                   gap: 12,
-                }}
-              >
+                }}>
                 {/* Thumbnail */}
                 {item.artworkUrl ? (
                   <Image
@@ -712,26 +543,13 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
 
                 {/* Add button */}
                 {!already ? (
-                  <Pressable
-                    onPress={() => add(item)}
-                    style={{
-                      backgroundColor: theme.brandPrimary,
-                      paddingVertical: 8,
-                      paddingHorizontal: 12,
-                      borderRadius: 8,
-                      alignSelf: "center",
-                    }}
-                  >
-                    <Text style={{ color: theme.textPrimary, fontSize: 12, fontWeight: "700" }}>
-                      ADD
-                    </Text>
-                  </Pressable>
+                  <MetalButton onPress={() => add(item)}  label="Add" icon="add" />
                 ) : (
                   <Text style={{ color: theme.textSecondary, fontSize: 12, alignSelf: "center" }}>
                     In Library
                   </Text>
                 )}
-              </View>
+              </MetalSurface>
             );
           }}
         />
@@ -743,24 +561,25 @@ color: isActive ? theme.brandPrimary : theme.textPrimary,
      Main render
   -------------------------------- */
   return (
-    <View style={{ flex: 1, backgroundColor: theme.appBackground, padding: 16 }}>
-      {/* Folder tabs */}
-      {renderFolderTabs()}
+    <View style={{ flex: 1, backgroundColor: theme.appBackground, padding: 12 }}>
+      {(activeTab !== "country" || !countryNested) && <>
+        <Text style={{ color: theme.textPrimary, fontSize: 26, fontWeight: "800", letterSpacing: -0.6, marginBottom: 14 }}>Discover</Text>
+        {renderFolderTabs()}
+      </>}
 
       {/* Content container with rounded top */}
       <View
         style={{
           flex: 1,
-          backgroundColor: theme.surface,
-          borderTopLeftRadius: 12,
-          borderTopRightRadius: 12,
-          padding: 16,
+          backgroundColor: "transparent",
+          padding: 0,
         }}
       >
         {/* Content based on active tab */}
         {activeTab === "category" && renderCategoryTab()}
         {activeTab === "podcast" && renderPodcastTab()}
-        {activeTab === "country" && renderCountryTab()}
+        {activeTab === "local" && <LocalDiscovery onOpenPodcast={podcast => openDiscoveryPodcast(podcast, "local")} />}
+        {activeTab === "country" && <CountryDiscovery onOpenPodcast={podcast => openDiscoveryPodcast(podcast, "country")} onNestedChange={setCountryNested} />}
       </View>
     </View>
   );

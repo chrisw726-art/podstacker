@@ -1,14 +1,21 @@
-import { View, Text, Image, Pressable, FlatList } from "react-native";
+import { MetalSurface, MetalPlayButton, MetalButton } from "../../../src/components/Metal";
+import { View, Text, Image, Pressable, FlatList, Alert, PanResponder } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { fetchEpisodesFromFeed } from "../../../src/lib/rss";
+import { getPodcastPreview } from "../../../src/state/podcastPreview";
+import { shouldClaimPodcastBackSwipe, shouldCompletePodcastBackSwipe } from "../../../src/lib/podcastGestures";
+import { startForegroundSubscription } from "../../../src/lib/foregroundPolling";
 import { Episode, Podcast } from "../../../src/types/podcast";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import { KEYS, writeJson } from "../../../src/lib/storage";
 import {
+  addToLibrary,
+  findLibraryPodcast,
   getLibrary,
   getEpisodesForPodcast,
+  mergeEpisodes,
   refreshLibraryFeeds,
-  removeFromLibrary,
 } from "../../../src/state/library";
 import {
   subscribeDownloads,
@@ -16,6 +23,7 @@ import {
   enqueueDownload,
   pauseDownload,
   resumeDownload,
+  retryDownload,
   DownloadRecord,
 } from "../../../src/state/downloads";
 import { usePlayer } from "../../../src/state/player";
@@ -37,66 +45,151 @@ function formatAge(dateStr?: string) {
 }
 
 export default function PodcastDetailScreen() {
-  const params = useLocalSearchParams<{ podcastId?: string | string[] }>();
+  const params = useLocalSearchParams<{ podcastId?: string | string[]; discovery?: string; origin?: string }>();
   const raw = Array.isArray(params.podcastId) ? params.podcastId[0] : params.podcastId;
   const podcastId = raw ? decodeURIComponent(raw) : undefined;
+  const discoveryPreview = params.discovery === "country" || params.discovery === "local";
+  const fromLibrary = params.origin === "library";
+  const preview = discoveryPreview && podcastId ? getPodcastPreview(podcastId) : undefined;
 
   const router = useRouter();
   const theme = useTheme();
+  const returnFromPodcast = useCallback(() => {
+    if (fromLibrary) router.dismissTo("/library");
+    else router.back();
+  }, [fromLibrary, router]);
+  const backSwipe = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponderCapture: (_event, gesture) => fromLibrary && shouldClaimPodcastBackSwipe(gesture),
+    onPanResponderRelease: (_event, gesture) => {
+      if (fromLibrary && shouldCompletePodcastBackSwipe(gesture)) returnFromPodcast();
+    },
+    onPanResponderTerminationRequest: () => true,
+  }), [fromLibrary, returnFromPodcast]);
 
   const [podcast, setPodcast] = useState<Podcast | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const player = usePlayer();
   const [downloads, setDownloads] = useState<Record<string, DownloadRecord>>({});
   const [refreshing, setRefreshing] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  const [subscribing, setSubscribing] = useState(false);
+  const [loadingEpisodes, setLoadingEpisodes] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     if (!podcastId) {
-      console.log("❌ No podcastId provided");
+      setLoadError("This podcast is unavailable.");
+      setLoadingEpisodes(false);
       return;
     }
 
     let mounted = true;
+    const controller = new AbortController();
     const id = podcastId;
+    setLoadingEpisodes(true);
+    setLoadError(null);
+    setPodcast(null);
+    setEpisodes([]);
+    setSubscribed(false);
 
     async function load() {
       try {
-        const lib = await getLibrary();
+        const library = await getLibrary();
         if (!mounted) return;
 
-        const foundPodcast = lib[id];
-        setPodcast(foundPodcast ?? null);
+        const saved = preview ? findLibraryPodcast(library, preview) : library[id];
+        const selected = saved ? { ...preview, ...saved } : preview;
+        if (!selected) {
+          setLoadError("This podcast is unavailable. Open it again from Search or Library.");
+          return;
+        }
 
-        const eps = await getEpisodesForPodcast(id);
+        setPodcast(selected);
+        setSubscribed(Boolean(saved));
+
+        const cachedEpisodes = await getEpisodesForPodcast(selected.id);
         if (!mounted) return;
+        setEpisodes(cachedEpisodes);
 
-        setEpisodes(eps);
-        setDownloads({ ...getAllDownloads() });
-      } catch (error) {
-        console.error("❌ Error loading podcast:", error);
+        if (discoveryPreview) {
+          const timer = setTimeout(() => controller.abort(), 15000);
+          try {
+            const freshEpisodes = await fetchEpisodesFromFeed(selected.id, selected.feedUrl, controller.signal);
+            if (mounted && !controller.signal.aborted) {
+              setEpisodes(saved ? mergeEpisodes(cachedEpisodes, freshEpisodes) : freshEpisodes);
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch {
+        if (mounted) setLoadError("Could not load episodes. Check your connection and try Refresh.");
+      } finally {
+        if (mounted) {
+          setLoadingEpisodes(false);
+          setRefreshing(false);
+        }
       }
     }
 
-    load();
-
-    const unsub = subscribeDownloads(() => {
-      if (mounted) {
-        setDownloads({ ...getAllDownloads() });
-      }
+    void load();
+    const unsubscribe = startForegroundSubscription({
+      read: () => ({ ...getAllDownloads() }),
+      apply: value => { if (mounted) setDownloads(value); },
+      subscribe: subscribeDownloads,
     });
-
     return () => {
       mounted = false;
-      unsub();
+      controller.abort();
+      unsubscribe();
     };
-  }, [podcastId]);
+  }, [podcastId, preview, discoveryPreview, loadAttempt]);
+
+  async function subscribeToPodcast() {
+    if (!podcast || subscribing || loadingEpisodes) return;
+    setSubscribing(true);
+    try {
+      const saved = await addToLibrary({ ...podcast, addedAt: Date.now() }, { matchFeed: true, episodes });
+      if (!saved) throw new Error("Library changed while subscribing");
+      if (saved.id !== podcast.id) {
+        setEpisodes([]);
+        setLoadAttempt(attempt => attempt + 1);
+      }
+      setPodcast(saved);
+      setSubscribed(true);
+    } catch {
+      Alert.alert("Could not subscribe", "Please try again.");
+    } finally {
+      setSubscribing(false);
+    }
+  }
+
+  async function changeDownload(item: Episode, rec?: DownloadRecord) {
+    if (!podcast) return;
+    try {
+      if (!rec || rec.status === "idle") {
+        await enqueueDownload(podcast.id, item, podcast.artworkUrl, discoveryPreview ? podcast : undefined);
+      }
+      else if (rec.status === "error") await retryDownload(item.id);
+      else if (rec.status === "downloading") await pauseDownload(item.id);
+      else if (rec.status === "paused") await resumeDownload(item.id);
+    } catch {
+      Alert.alert("Could not start download", "Please check your connection and phone storage, then try again.");
+    }
+  }
 
   async function refreshThisPodcast() {
-    if (!podcastId || refreshing) return;
+    if (!podcast || refreshing || loadingEpisodes) return;
     setRefreshing(true);
+    if (discoveryPreview) {
+      setLoadAttempt(attempt => attempt + 1);
+      return;
+    }
     try {
       await refreshLibraryFeeds();
-      const eps = await getEpisodesForPodcast(podcastId);
+      const eps = await getEpisodesForPodcast(podcast.id);
       setEpisodes(eps);
     } finally {
       setRefreshing(false);
@@ -104,90 +197,72 @@ export default function PodcastDetailScreen() {
   }
 
   async function setAutoDownload(val: boolean) {
-    if (!podcastId || !podcast) return;
+    if (!podcast) return;
     const lib = await getLibrary();
-    const current = lib[podcastId];
+    const current = lib[podcast.id];
     if (!current) return;
 
-    lib[podcastId] = { ...current, autoDownload: val };
+    lib[podcast.id] = { ...current, autoDownload: val };
     await writeJson(KEYS.LIBRARY, lib);
     setPodcast({ ...current, autoDownload: val });
   }
 
-  async function deletePodcast() {
-    if (!podcastId) return;
-    try {
-      await removeFromLibrary(podcastId);
-      router.back();
-    } catch (error) {
-      console.error("Failed to delete podcast:", error);
-    }
-  }
-
   if (!podcastId || !podcast) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.appBackground, justifyContent: "center", alignItems: "center" }}>
-        <Text style={{ color: theme.textSecondary }}>Loading…</Text>
+      <View style={{ flex: 1, backgroundColor: theme.appBackground, justifyContent: "center", alignItems: "center", padding: 20, gap: 12 }}>
+        <Text style={{ color: theme.textSecondary, textAlign: "center" }}>{loadError ?? "Loading…"}</Text>
+        {loadError && <View style={{ height: 44 }}><MetalButton onPress={returnFromPodcast} label="Back" icon="chevron-back" /></View>}
       </View>
     );
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.appBackground }}>
-      <View style={{ padding: 16 }}>
-        <Text style={{ color: theme.textPrimary, fontSize: 26, fontWeight: "800" }}>
-          {podcast.title}
-        </Text>
-        <Text style={{ color: theme.textSecondary, marginTop: 2 }}>
-          {podcast.publisher}
-        </Text>
+      <View testID="podcast-header-tools" {...backSwipe.panHandlers}>
+      <MetalSurface style={{ margin: 12, marginBottom: 0 }} contentStyle={{ padding: 16 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          {discoveryPreview && !!podcast.artworkUrl && <Image source={{ uri: podcast.artworkUrl }}
+            style={{ width: 56, height: 56, borderRadius: 10, backgroundColor: theme.surface }} />}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={{ color: theme.textPrimary, fontSize: 26, fontWeight: "800" }} numberOfLines={discoveryPreview ? 2 : undefined}>
+              {podcast.title}
+            </Text>
+            <Text style={{ color: theme.textSecondary, marginTop: 2 }}>
+              {podcast.publisher}
+            </Text>
+          </View>
+        </View>
+        {discoveryPreview && !!podcast.description &&
+          <Text numberOfLines={3} style={{ color: theme.textSecondary, marginTop: 8 }}>{podcast.description}</Text>}
 
-        <View style={{ marginTop: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <View style={{ flexDirection: "row", gap: 16, alignItems: "center" }}>
-            <Pressable onPress={() => router.back()}>
-              <Text style={{ color: theme.brandPrimary, fontSize: 30 }}>≪</Text>
-            </Pressable>
-            <Pressable onPress={deletePodcast}>
-              <Text style={{ fontSize: 24 }}>🗑️</Text>
-            </Pressable>
+        <View style={{ marginTop: 16, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
+            <MetalButton onPress={returnFromPodcast}  label="Back" icon="chevron-back" />
+            {!subscribed ? (
+              <MetalButton onPress={subscribeToPodcast} label={subscribing ? "Subscribing…" : "Subscribe"} icon="add"
+                tone="accent" testID="podcast-subscribe" disabled={subscribing || loadingEpisodes} />
+            ) : <Text testID="podcast-subscribed" style={{ color: theme.brandPrimary, fontWeight: "700", fontSize: 13 }}>Subscribed</Text>}
           </View>
 
-          <Pressable onPress={() => setAutoDownload(!podcast.autoDownload)}>
-            <View
-              style={{
-                paddingHorizontal: 14,
-                paddingVertical: 6,
-                borderRadius: 14,
-                backgroundColor: podcast.autoDownload ? theme.success + "33" : theme.surface,
-              }}
-            >
-              <Text
-                style={{
-                  color: podcast.autoDownload ? theme.success : theme.textTertiary,
-                  fontWeight: "800",
-                  fontSize: 14,
-                }}
-              >
-                {podcast.autoDownload ? "ON" : "OFF"}
-              </Text>
-            </View>
-            <Text style={{ color: theme.brandPrimary, fontSize: 11, marginTop: 4, textAlign: "center" }}>
-              Auto-download
-            </Text>
-          </Pressable>
+          {subscribed && <MetalButton onPress={() => setAutoDownload(!podcast.autoDownload)}
+            label={podcast.autoDownload ? "Auto: on" : "Auto: off"} icon="cloud-download-outline" />}
 
-          <Pressable onPress={refreshThisPodcast} disabled={refreshing}>
-            <Text style={{ color: theme.brandPrimary, fontSize: 42, opacity: refreshing ? 0.5 : 1 }}>
-              ⟳
-            </Text>
-          </Pressable>
+          <MetalButton onPress={refreshThisPodcast} disabled={refreshing || loadingEpisodes}
+            label={refreshing ? "Refreshing…" : "Refresh"} icon="refresh-outline" />
         </View>
+      </MetalSurface>
       </View>
 
+      {!!loadError && <Text style={{ color: theme.textSecondary, marginHorizontal: 16, marginTop: 8 }}>{loadError}</Text>}
       <FlatList
         data={episodes}
+        ListEmptyComponent={discoveryPreview && !loadError ? (
+          <Text style={{ color: theme.textSecondary, textAlign: "center", padding: 14 }}>
+            {loadingEpisodes ? "Loading episodes…" : "No episodes are available in this feed."}
+          </Text>
+        ) : null}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ padding: 16 }}
+        contentContainerStyle={{ padding: 12, paddingBottom: 24 }}
         ItemSeparatorComponent={() => <View style={{ height: 14 }} />}
         renderItem={({ item }) => {
           const rec = downloads[item.id];
@@ -195,25 +270,13 @@ export default function PodcastDetailScreen() {
           const isDone = rec?.status === "done";
 
           return (
-            <Pressable
-              onPress={() => {
+            <MetalSurface contentStyle={{ flexDirection: "row", padding: 12, alignItems: "center", gap: 10 }}><Pressable accessibilityRole="button" accessibilityLabel={"Play " + item.title} onPress={() => {
                 const playbackUri = getPlaybackUri(item.id, item.audioUrl);
                 player.play(podcast, item, playbackUri);
-              }}
-              style={{
-                flexDirection: "row",
-                padding: 10,
-                backgroundColor: theme.surface,
-                borderRadius: 10,
-                alignItems: "center",
-              }}
-            >
-              <Image
+              }} style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}><Image
                 source={{ uri: podcast.artworkUrl }}
-                style={{ width: 44, height: 44, borderRadius: 8, backgroundColor: theme.surface }}
-              />
-
-              <View style={{ flex: 1, marginLeft: 12 }}>
+                style={{ width: 56, height: 56, borderRadius: 12, backgroundColor: theme.surface }}
+              /><View style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
                 <Text
                   style={{ color: isDone ? theme.textTertiary : theme.textPrimary, fontWeight: "700" }}
                   numberOfLines={2}
@@ -223,16 +286,19 @@ export default function PodcastDetailScreen() {
                 <Text style={{ color: theme.textSecondary, marginTop: 2, fontSize: 12 }}>
                   {formatAge(item.pubDate)}
                 </Text>
-              </View>
-
-              <View
+                {rec?.status === "error" && <Text testID={"episode-download-error-" + item.id} numberOfLines={2} style={{ color: theme.error, fontSize: 11, lineHeight: 14, marginTop: 4 }}>{rec.errorMessage || "Download failed. Tap Retry to try again."}</Text>}
+              </View></Pressable><MetalPlayButton playing={false} size={48} accessibilityLabel={"Play " + item.title} onPress={() => {
+                const playbackUri = getPlaybackUri(item.id, item.audioUrl);
+                player.play(podcast, item, playbackUri);
+              }} /><View
                 style={{
                   width: 48,
                   height: 48,
                   borderRadius: 10,
                   backgroundColor: theme.surface,
                   overflow: "hidden",
-                  marginLeft: 10,
+                  borderWidth: 1,
+                  borderColor: theme.divider,
                 }}
               >
                 {rec && rec.status !== "idle" && rec.status !== "error" && (
@@ -251,24 +317,20 @@ export default function PodcastDetailScreen() {
                 <Pressable
                   onPress={(e) => {
                     e.stopPropagation();
-                    if (!rec) {
-                      enqueueDownload(podcastId, item, podcast.artworkUrl);
-                    } else if (rec.status === "downloading" || rec.status === "queued") {
-                      pauseDownload(item.id);
-                    } else if (rec.status === "paused") {
-                      resumeDownload(item.id);
-                    }
+                    void changeDownload(item, rec);
                   }}
+                  testID={"episode-download-" + item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={(rec?.status === "error" ? "Retry download " : rec?.status === "downloading" ? "Pause download " : rec?.status === "paused" ? "Resume download " : rec?.status === "queued" ? "Download queued " : rec?.status === "done" ? "Downloaded " : "Download ") + item.title}
+                  disabled={rec?.status === "done" || rec?.status === "queued"}
                   style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
                 >
-                  {!rec ? (
-                    <Text style={{ color: theme.brandSecondary, fontSize: 26, fontWeight: "800" }}>⬇</Text>
-                  ) : rec.status === "done" ? (
-                    <Text style={{ color: theme.textTertiary, fontSize: 22 }}>✓</Text>
-                  ) : null}
+                  <Text style={{ color: rec?.status === "error" ? theme.error : rec?.status === "done" ? theme.textTertiary : theme.brandSecondary, fontSize: rec?.status === "error" ? 21 : 24, fontWeight: "800" }}>
+                    {rec?.status === "error" ? "↻" : rec?.status === "done" ? "✓" : rec?.status === "downloading" ? "Ⅱ" : rec?.status === "queued" ? "…" : "⬇"}
+                  </Text>
+                  {rec?.status === "error" && <Text style={{ color: theme.error, fontSize: 10, fontWeight: "700" }}>Retry</Text>}
                 </Pressable>
-              </View>
-            </Pressable>
+              </View></MetalSurface>
           );
         }}
       />

@@ -1,9 +1,13 @@
+import DraggableFlatList from "react-native-draggable-flatlist";
+import { useListPreferences } from "../../src/state/listPreferences";
+import { applyListOrder } from "../../src/lib/listOrder";
+import { MetalSurface, MetalButton } from "../../src/components/Metal";
 import { FlatList, Pressable, Text, View, Image, Animated } from "react-native";
 import { useLibrary } from "../../src/state/library";
 import { refreshSinglePodcast } from "../../src/state/library";
 import { useTheme } from "../../src/theme/ThemeProvider";
 import { useRouter } from "expo-router";
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -16,6 +20,8 @@ export default function LibraryScreen() {
 
   const [refreshingPodcasts, setRefreshingPodcasts] = useState<Set<string>>(new Set());
   const [localNewEpisodes, setLocalNewEpisodes] = useState<Record<string, number>>({});
+  const preferences = useListPreferences("library");
+  const ordered = applyListOrder(podcasts, preferences.order, item => item.id);
 
   async function handleRefreshSingle(podcastId: string) {
     setRefreshingPodcasts(prev => new Set(prev).add(podcastId));
@@ -75,12 +81,13 @@ export default function LibraryScreen() {
 
   const renderRightActions = (podcastId: string) => {
     return (
-      <View
+      <Pressable accessibilityRole="button" accessibilityLabel="Remove podcast" onPress={() => handleDelete(podcastId)}
         style={{
           backgroundColor: theme.error || '#ff3b30',
           justifyContent: 'center',
           alignItems: 'flex-end',
-          paddingRight: 20,
+          width: 78,
+          paddingRight: 14,
           borderRadius: 14,
           marginLeft: 8,
         }}
@@ -88,12 +95,12 @@ export default function LibraryScreen() {
         <Text style={{ color: '#ffffff', fontWeight: '700', fontSize: 16 }}>
           Delete
         </Text>
-      </View>
+      </Pressable>
     );
   };
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <GestureHandlerRootView style={{ flex: 1, minWidth: 0 }}>
       <View style={{ flex: 1, backgroundColor: theme.appBackground, padding: 12 }}>
         <View
           style={{
@@ -106,47 +113,39 @@ export default function LibraryScreen() {
           <Text
             style={{
               color: theme.textPrimary,
-              fontSize: 18,
-              fontWeight: "700",
+              fontSize: 26,
+              fontWeight: "800",
+              letterSpacing: -0.6,
             }}
-          >
-            
-          </Text>
+          >Library</Text>
 
-          <Pressable
-            onPress={handleRefreshAll}
-            disabled={refreshing}
-            style={{
-              paddingVertical: 6,
-              paddingHorizontal: 14,
-              borderRadius: 16,
-              backgroundColor: theme.surface,
-              opacity: refreshing ? 0.6 : 1,
-            }}
-          >
-            <Text style={{ color: theme.brandPrimary, fontWeight: "700" }}>
-              {refreshing ? "Refreshing…" : "Refresh All"}
-            </Text>
-          </Pressable>
+          <MetalButton onPress={handleRefreshAll} disabled={refreshing} label={refreshing ? "Refreshing…" : "Refresh all"} icon="refresh-outline" />
         </View>
 
-        <FlatList
-          data={podcasts}
+        <DraggableFlatList
+          data={ordered}
+          containerStyle={{ flex: 1 }}
+          activationDistance={8}
+          onDragEnd={({ data, from, to }) => { if (from !== to) void preferences.saveOrder(data.map(item => item.id)).catch(() => {}); }}
           keyExtractor={(p) => p.id}
           contentContainerStyle={{ paddingBottom: 24 }}
           ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
-          renderItem={({ item }) => {
+          renderItem={({ item, drag, isActive }) => {
             const isRefreshing = refreshingPodcasts.has(item.id);
             const episodeCount = (newEpisodes?.[item.id] || 0) + (localNewEpisodes[item.id] || 0);
             
             return (
               <Swipeable
                 renderRightActions={() => renderRightActions(item.id)}
-                onSwipeableOpen={() => handleDelete(item.id)}
+                enabled={!isActive}
                 overshootRight={false}
               >
-                <Pressable
+                <MetalSurface style={{ borderWidth: isActive ? 1 : 0, borderColor: theme.brandPrimary }} contentStyle={{ padding: 0 }}><Pressable
+                  onLongPress={preferences.loaded ? drag : undefined}
+                  delayLongPress={350}
+                  disabled={isActive}
                   onPress={() => {
+                    if (isActive) return;
                     clearNewForPodcast(item.id);
                     setLocalNewEpisodes(prev => {
                       const next = { ...prev };
@@ -155,12 +154,12 @@ export default function LibraryScreen() {
                     });
                     router.push({
                       pathname: "/podcast/[podcastId]",
-                      params: { podcastId: item.id },
+                      params: { podcastId: item.id, origin: "library" },
                     });
                   }}
                   style={{
-                    backgroundColor: theme.surface,
-                    padding: 12,
+                    backgroundColor: "transparent",
+                    padding: 14,
                     borderRadius: 14,
                     flexDirection: "row",
                     alignItems: "center",
@@ -168,9 +167,11 @@ export default function LibraryScreen() {
                 >
                   <View
                     style={{
-                      width: 75,
-                      height: 75,
-                      borderRadius: 0,
+                      width: 80,
+                      height: 80,
+                      borderRadius: 14,
+                      borderWidth: 1,
+                      borderColor: theme.divider,
                       overflow: "hidden",
                       backgroundColor: theme.surfaceVariant,
                       marginRight: 12,
@@ -179,7 +180,7 @@ export default function LibraryScreen() {
                     {item.artworkUrl ? (
                       <Image
                         source={{ uri: item.artworkUrl }}
-                        style={{ width: 75, height: 75 }}
+                        style={{ width: 80, height: 80 }}
                       />
                     ) : (
                       <View
@@ -204,7 +205,7 @@ export default function LibraryScreen() {
                         fontWeight: "700",
                         fontSize: 16,
                       }}
-                      numberOfLines={1}
+                      numberOfLines={2}
                     >
                       {item.title}
                     </Text>
@@ -227,7 +228,9 @@ export default function LibraryScreen() {
                         handleRefreshSingle(item.id);
                       }}
                       disabled={isRefreshing}
-                      style={{ marginBottom: 4 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={"Refresh " + item.title}
+                      style={{ marginBottom: 4, width: 44, height: 44, borderRadius: 14, backgroundColor: theme.surfaceVariant, borderWidth: 1, borderColor: theme.divider, alignItems: "center", justifyContent: "center" }}
                     >
                       <SpinningRefreshIcon 
                         isSpinning={isRefreshing} 
@@ -249,7 +252,7 @@ export default function LibraryScreen() {
                         <Text
                           style={{
                             color: theme.brandPrimary,
-                            fontSize: 8,
+                            fontSize: 9,
                             fontWeight: "700",
                             letterSpacing: 0.5,
                           }}
@@ -282,7 +285,7 @@ export default function LibraryScreen() {
                       </View>
                     )}
                   </View>
-                </Pressable>
+                </Pressable></MetalSurface>
               </Swipeable>
             );
           }}
@@ -293,26 +296,27 @@ export default function LibraryScreen() {
 }
 
 function SpinningRefreshIcon({ isSpinning, color }: { isSpinning: boolean; color: string }) {
-  const spinValue = useRef(new Animated.Value(0)).current;
+  const [spinValue] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    if (isSpinning) {
-      Animated.loop(
-        Animated.timing(spinValue, {
-          toValue: 1,
-          duration: 1000,
-          useNativeDriver: true,
-        })
-      ).start();
-    } else {
-      spinValue.setValue(0);
-    }
-  }, [isSpinning]);
+    spinValue.setValue(0);
+    if (!isSpinning) return;
 
-  const spin = spinValue.interpolate({
+    const animation = Animated.loop(
+      Animated.timing(spinValue, {
+        toValue: 1,
+        duration: 1000,
+        useNativeDriver: true,
+      }),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [isSpinning, spinValue]);
+
+  const spin = useMemo(() => spinValue.interpolate({
     inputRange: [0, 1],
     outputRange: ['0deg', '360deg'],
-  });
+  }), [spinValue]);
 
   return (
     <Animated.Text

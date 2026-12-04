@@ -1,0 +1,8 @@
+{
+  "name": "podstacker-clips",
+  "version": "1.0.0",
+  "description": "Private offline Pin clip extraction for PodStacker",
+  "main": "index.js",
+  "license": "UNLICENSED",
+  "private": true
+}

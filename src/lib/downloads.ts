@@ -1,4 +1,4 @@
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import { DownloadedEpisode, Episode } from "../types/podcast";
 import { KEYS, readJson, writeJson } from "./storage";
 
@@ -49,15 +49,7 @@ export async function downloadEpisode(ep: Episode): Promise<DownloadedEpisode> {
 }
 
 export async function removeDownload(episodeId: string): Promise<void> {
-  const map = await getDownloads();
-  const existing = map[episodeId];
-
-  if (existing?.localUri) {
-    try {
-      await FileSystem.deleteAsync(existing.localUri, { idempotent: true });
-    } catch {}
-  }
-
-  delete map[episodeId];
-  await writeJson(KEYS.DOWNLOADS, map);
+  // The legacy public path uses the same dependency protection as the active queue.
+  const { deleteDownload } = await import("../state/downloads");
+  await deleteDownload(episodeId);
 }

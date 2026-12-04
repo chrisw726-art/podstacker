@@ -1,5 +1,6 @@
-import { View, Text, Modal, Pressable, TextInput } from "react-native";
-import { useState } from "react";
+import { MetalSurface, MetalButton } from "./Metal";
+import { View, Text, Modal, Pressable, TextInput, ScrollView, Alert } from "react-native";
+import { useEffect, useRef, useState } from "react";
 import { useTheme } from "../theme/ThemeProvider";
 import { usePins } from "../state/pins";
 
@@ -11,31 +12,41 @@ interface PinModalProps {
 export default function PinModal({ visible, onClose }: PinModalProps) {
   const theme = useTheme();
   const pins = usePins();
-  const [note, setNote] = useState("");
 
-  const handleSave = () => {
-    if (note.trim()) {
-      pins.savePendingPin(note.trim());
-      setNote("");
-      onClose();
+  const [title, setTitle] = useState("");
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    if (pins.pendingPin) {
+      setTitle(`Moment at ${formatTime(pins.pendingPin.startSeconds)}`);
+      setNotes("");
     }
-  };
+  }, [pins.pendingPin]);
+
+ const handleSave = async () => {
+  const cleanTitle = title.trim();
+  if (!cleanTitle || savingRef.current) return;
+  savingRef.current = true; setSaving(true);
+  try {
+    await pins.savePendingPin({ title: cleanTitle, note: notes.trim() });
+    setTitle(""); setNotes(""); onClose();
+  } catch (error) {
+    Alert.alert("Pin was not saved", error instanceof Error ? error.message : "Your capture is still open. Please try saving again.");
+  } finally { savingRef.current = false; setSaving(false); }
+};
+
 
   const handleCancel = () => {
+    if (savingRef.current) return;
     pins.dismissPending();
-    setNote("");
+    setTitle("");
+    setNotes("");
     onClose();
   };
 
   if (!pins.pendingPin) return null;
-
-  const formatTime = (seconds: number): string => {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = Math.floor(seconds % 60);
-    if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
 
   return (
     <Modal
@@ -44,145 +55,162 @@ export default function PinModal({ visible, onClose }: PinModalProps) {
       animationType="fade"
       onRequestClose={handleCancel}
     >
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: "rgba(0, 0, 0, 0.7)",
-          justifyContent: "center",
-          alignItems: "center",
-          paddingHorizontal: 24,
-        }}
-      >
-        <View
-          style={{
-            width: "100%",
-            maxWidth: 400,
-            backgroundColor: theme.surface,
-            borderRadius: 12,
-            padding: 20,
-          }}
-        >
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: "rgba(0, 0, 0, 0.78)" }} contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", paddingHorizontal: 20, paddingVertical: 24 }}>
+        <MetalSurface style={{ width: "100%", maxWidth: 420 }} contentStyle={{ padding: 22 }}>
+          {/* Header */}
           <Text
             style={{
-              fontSize: 20,
-              fontWeight: "600",
+              fontSize: 18,
+              fontWeight: "800",
               color: theme.textPrimary,
-              marginBottom: 16,
+              marginBottom: 14,
             }}
           >
-            📌 Save Pin
+            New pinned moment
           </Text>
 
-          {/* Episode Info */}
-          <View style={{ marginBottom: 12 }}>
+          {/* Primary: Moment name */}
+          <View style={{ marginBottom: 18 }}>
             <Text
               style={{
+                fontSize: 13,
+                color: theme.textSecondary,
+                marginBottom: 6,
+              }}
+            >
+              Name this moment
+            </Text>
+
+            <TextInput
+  value={title}
+  onChangeText={setTitle}
+  placeholder="Name this moment"
+  placeholderTextColor={theme.textSecondary}
+  accessibilityLabel="Moment name"
+  autoFocus
+  style={{
+    backgroundColor: theme.surfaceVariant,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    fontSize: 18,
+    color: theme.textPrimary,
+    fontWeight: "700",
+
+    borderWidth: 1.5,
+    borderColor: theme.brandPrimary,
+
+    shadowColor: theme.brandPrimary,
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+  }}
+/>
+
+          </View>
+
+          {/* Context */}
+          <View style={{ marginBottom: 18 }}>
+            <Text
+              style={{
+                fontSize: 13,
+                color: theme.textSecondary,
+                marginBottom: 6,
+              }}
+            >
+              From
+            </Text>
+
+            <MetalSurface  contentStyle={{ padding: 12 }}>
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: "600",
+                  color: theme.textPrimary,
+                  marginBottom: 4,
+                }}
+                numberOfLines={1}
+              >
+                {pins.pendingPin.episode.title}
+              </Text>
+
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: theme.textSecondary,
+                  marginBottom: 6,
+                }}
+                numberOfLines={1}
+              >
+                {pins.pendingPin.podcast.title}
+              </Text>
+
+              <Text style={{ fontSize: 12, color: theme.textSecondary }}>
+                {formatTime(pins.pendingPin.startSeconds)} →{" "}
+                {formatTime(pins.pendingPin.endSeconds)} (
+                {Math.floor(
+                  pins.pendingPin.endSeconds -
+                    pins.pendingPin.startSeconds
+                )}
+                s)
+              </Text>
+            </MetalSurface>
+          </View>
+
+          {/* Notes */}
+          <View style={{ marginBottom: 20 }}>
+            <Text
+              style={{
+                fontSize: 13,
+                color: theme.textSecondary,
+                marginBottom: 6,
+              }}
+            >
+              Notes (optional)
+            </Text>
+
+            <TextInput
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Add a thought, context, or reminder…"
+              placeholderTextColor={theme.textSecondary}
+              accessibilityLabel="Pin notes"
+              multiline
+              style={{
+                backgroundColor: theme.surfaceVariant,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: theme.divider,
+                padding: 14,
                 fontSize: 14,
-                fontWeight: "600",
                 color: theme.textPrimary,
-                marginBottom: 4,
+                minHeight: 80,
+                textAlignVertical: "top",
               }}
-              numberOfLines={1}
-            >
-              {pins.pendingPin.episode.title}
-            </Text>
-            <Text
-              style={{ fontSize: 12, color: theme.textSecondary }}
-              numberOfLines={1}
-            >
-              {pins.pendingPin.podcast.title}
-            </Text>
+            />
           </View>
-
-          {/* Time Range */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              marginBottom: 16,
-              paddingVertical: 8,
-              paddingHorizontal: 12,
-              backgroundColor: theme.surfaceVariant,
-              borderRadius: 6,
-            }}
-          >
-            <Text style={{ fontSize: 14, color: theme.textPrimary }}>
-              {formatTime(pins.pendingPin.startSeconds)}
-            </Text>
-            <Text
-              style={{
-                fontSize: 14,
-                color: theme.textSecondary,
-                marginHorizontal: 8,
-              }}
-            >
-              →
-            </Text>
-            <Text style={{ fontSize: 14, color: theme.textPrimary }}>
-              {formatTime(pins.pendingPin.endSeconds)}
-            </Text>
-            <Text
-              style={{
-                fontSize: 12,
-                color: theme.textSecondary,
-                marginLeft: 8,
-              }}
-            >
-              ({Math.floor(pins.pendingPin.endSeconds - pins.pendingPin.startSeconds)}s)
-            </Text>
-          </View>
-
-          {/* Note Input */}
-          <TextInput
-            value={note}
-            onChangeText={setNote}
-            placeholder="Add a note (optional)"
-            placeholderTextColor={theme.textSecondary}
-            multiline
-            style={{
-              backgroundColor: theme.surfaceVariant,
-              borderRadius: 6,
-              padding: 12,
-              fontSize: 14,
-              color: theme.textPrimary,
-              minHeight: 80,
-              marginBottom: 20,
-            }}
-          />
 
           {/* Actions */}
           <View style={{ flexDirection: "row", gap: 12 }}>
-            <Pressable
-              onPress={handleCancel}
-              style={{
-                flex: 1,
-                paddingVertical: 12,
-                backgroundColor: theme.surfaceVariant,
-                borderRadius: 8,
-                alignItems: "center",
-              }}
-            >
-              <Text style={{ fontSize: 16, color: theme.textPrimary }}>
-                Cancel
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={handleSave}
-              style={{
-                flex: 1,
-                paddingVertical: 12,
-                backgroundColor: theme.brandPrimary,
-                borderRadius: 8,
-                alignItems: "center",
-              }}
-            >
-              <Text style={{ fontSize: 16, color: "#ffffff", fontWeight: "600" }}>
-                Save Pin
-              </Text>
-            </Pressable>
+            <View style={{ flex: 1 }}><MetalButton onPress={handleCancel} disabled={saving} label="Discard" /></View>
+
+            <View style={{ flex: 1 }}><MetalButton onPress={handleSave} disabled={saving} label={saving ? "Saving…" : "Save"} icon="checkmark" tone="accent" /></View>
           </View>
-        </View>
-      </View>
+        </MetalSurface>
+      </ScrollView>
     </Modal>
   );
+}
+
+function formatTime(seconds: number): string {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, "0")}:${s
+      .toString()
+      .padStart(2, "0")}`;
+  }
+
+  return `${m}:${s.toString().padStart(2, "0")}`;
 }

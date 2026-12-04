@@ -1,3 +1,4 @@
+import { MetalSurface, MetalPlayButton, MetalButton } from "../../../src/components/Metal";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -55,20 +56,17 @@ export default function EpisodeScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: theme.appBackground }}>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={{ color: theme.brandPrimary, fontSize: 30, marginBottom: 16 }}>
-            ≪
-          </Text>
-        </Pressable>
+        <View style={{ alignSelf: "flex-start", marginBottom: 16 }}><MetalButton onPress={() => router.back()}  label="Back" icon="chevron-back" /></View>
 
-        <Text style={{ color: theme.textSecondary, fontSize: 14, marginBottom: 8 }}>
+        <MetalSurface contentStyle={{ padding: 20 }}>
+        <Text style={{ color: theme.brandPrimary, fontSize: 12, fontWeight: "700", marginBottom: 10 }}>
           {podcast.title}
         </Text>
 
         <Text
           style={{
             color: theme.textPrimary,
-            fontSize: 24,
+            fontSize: 26,
             fontWeight: "800",
             marginBottom: 16,
           }}
@@ -81,7 +79,7 @@ export default function EpisodeScreen() {
             style={{
               color: theme.textSecondary,
               fontSize: 15,
-              lineHeight: 22,
+              lineHeight: 24,
               marginBottom: 24,
             }}
           >
@@ -89,24 +87,13 @@ export default function EpisodeScreen() {
           </Text>
         )}
 
-        <Pressable
-          onPress={() => {
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}><MetalPlayButton playing={false} size={64} accessibilityLabel="Play episode" onPress={() => {
             if (episode.audioUrl) {
               const playbackUri = getPlaybackUri(episode.id, episode.audioUrl);
               player.play(podcast, episode, playbackUri);
             }
-          }}
-          style={{
-            backgroundColor: theme.brandPrimary,
-            padding: 16,
-            borderRadius: 12,
-            alignItems: "center",
-          }}
-        >
-          <Text style={{ color: "#fff", fontSize: 18, fontWeight: "700" }}>
-            ▶ Play Episode
-          </Text>
-        </Pressable>
+          }} /><Text style={{ color: theme.textPrimary, fontSize: 16, fontWeight: "700" }}>Play episode</Text></View>
+        </MetalSurface>
       </ScrollView>
     </View>
   );

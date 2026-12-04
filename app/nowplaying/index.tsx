@@ -1,6 +1,7 @@
+import { MetalSurface, MetalPlayButton, MetalButton } from "../../src/components/Metal";
 import { useState } from "react";
-import { Alert, Pressable, Text, TextInput, View, Image, StyleSheet } from "react-native";
-import { addPin } from "../../src/state/pinsStore";
+import { Alert, Pressable, Text, TextInput, View, Image, StyleSheet, ScrollView } from "react-native";
+import { addPin } from "../../src/state/library";
 import { usePlayer } from "../../src/state/player";
 import { Pin } from "../../src/types/podcast";
 import { useTheme } from "../../src/theme/ThemeProvider";
@@ -22,12 +23,24 @@ export default function NowPlayingScreen() {
     if (!p.podcast || !p.episode) return;
 
     const pin: Pin = {
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      podcastId: p.podcast.id,
-      episodeId: p.episode.id,
+  id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  podcastId: p.podcast.id,
+  episodeId: p.episode.id,
+
+  title: p.episode.title,
+
+
+      // 🔒 Snapshot source metadata for future recovery
+      episodeTitle: p.episode.title,
+      audioUrl: p.episode.audioUrl,
+      durationSeconds: p.episode.durationSeconds,
+      duration: p.episode.duration,
+      podcastTitle: p.podcast.title,
+      podcastArtwork: p.podcast.artworkUrl,
+
       createdAt: Date.now(),
       positionSeconds: p.positionSeconds,
-      note: note.trim() ? note.trim() : undefined
+      note: note.trim(),
     };
 
     await addPin(p.podcast.id, pin);
@@ -51,9 +64,10 @@ export default function NowPlayingScreen() {
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.appBackground }]}>
+    <ScrollView style={{ flex: 1, backgroundColor: theme.appBackground }} contentContainerStyle={{ padding: 16, paddingBottom: 28 }}>
       <Text style={[styles.header, { color: theme.textPrimary }]}>Now Playing</Text>
 
+      <MetalSurface contentStyle={{ padding: 16 }}>
       {/* Artwork */}
       <View style={styles.artworkContainer}>
         <Image
@@ -93,38 +107,16 @@ export default function NowPlayingScreen() {
 
       {/* Playback Controls */}
       <View style={styles.controlsRow}>
-        <Pressable
-          onPress={() => p.skipBackward(15)}
-          style={[styles.smallButton, { backgroundColor: theme.surface }]}
-          accessibilityRole="button"
-          accessibilityLabel="Rewind 15 seconds"
-        >
-          <Text style={{ fontSize: 18 }}>⏪</Text>
-        </Pressable>
+        <MetalButton onPress={() => p.skipBackward(15)}  label="15s" icon="play-back" accessibilityLabel="Rewind 15 seconds" />
 
-        <Pressable
-          onPress={p.playing ? p.pause : p.resume}
-          style={[styles.playPauseButton, { backgroundColor: theme.brandPrimary }]}
-          accessibilityRole="button"
-          accessibilityLabel={p.playing ? "Pause" : "Play"}
-        >
-          <Text style={{ fontSize: 32, color: "#fff" }}>
-            {p.playing ? "⏸" : "▶"}
-          </Text>
-        </Pressable>
+        <MetalPlayButton playing={p.playing} onPress={p.playing ? p.pause : p.resume} size={80} />
 
-        <Pressable
-          onPress={() => p.skipForward(15)}
-          style={[styles.smallButton, { backgroundColor: theme.surface }]}
-          accessibilityRole="button"
-          accessibilityLabel="Forward 15 seconds"
-        >
-          <Text style={{ fontSize: 18 }}>⏩</Text>
-        </Pressable>
+        <MetalButton onPress={() => p.skipForward(15)}  label="15s" icon="play-forward" accessibilityLabel="Forward 15 seconds" />
       </View>
 
+      </MetalSurface>
       {/* Pin Section */}
-      <View style={styles.pinSection}>
+      <MetalSurface style={{ marginTop: 16 }} contentStyle={{ padding: 18, gap: 12 }}>
         <Text style={[styles.sectionLabel, { color: theme.textPrimary }]}>
           Bookmark this moment
         </Text>
@@ -137,36 +129,14 @@ export default function NowPlayingScreen() {
             styles.noteInput,
             {
               borderColor: theme.divider,
-              backgroundColor: theme.surface,
+              backgroundColor: theme.surfaceVariant,
               color: theme.textPrimary,
             },
           ]}
         />
-        <Pressable
-          onPress={onPin}
-          disabled={!canPin}
-          style={[
-            styles.pinButton,
-            {
-              backgroundColor: canPin ? theme.brandPrimary : theme.divider,
-              opacity: canPin ? 1 : 0.5,
-            },
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Save bookmark"
-          accessibilityHint="Saves current playback position with optional note"
-        >
-          <Text
-            style={[
-              styles.pinButtonText,
-              { color: canPin ? "#fff" : theme.textTertiary },
-            ]}
-          >
-            📌 Save Bookmark
-          </Text>
-        </Pressable>
-      </View>
-    </View>
+        <MetalButton onPress={onPin} disabled={!canPin} label="Save bookmark" accessibilityHint="Saves current playback position with optional note" icon="pin-outline" tone="accent" />
+      </MetalSurface>
+    </ScrollView>
   );
 }
 
@@ -185,9 +155,12 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   artwork: {
-    width: 280,
-    height: 280,
-    borderRadius: 12,
+    width: "100%",
+    maxWidth: 280,
+    aspectRatio: 1,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: "#7B8999",
   },
   infoSection: {
     gap: 8,
@@ -226,7 +199,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     gap: 16,
-    marginBottom: 32,
+    marginBottom: 0,
   },
   smallButton: {
     width: 48,

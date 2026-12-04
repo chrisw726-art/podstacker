@@ -1,20 +1,23 @@
 import 'react-native-gesture-handler';
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { Stack } from "expo-router";
 import { AppShell } from "../src/components/AppShell";
 import { PlayerProvider } from "../src/state/player";
 import { ThemeProvider } from "../src/theme/ThemeProvider";
-import { PinProvider } from "../src/state/pins";  // ← ADD THIS LINE
+import { SharePinProvider } from "../src/components/SharePinSheet";
+import { EpisodeDeletionProvider } from "../src/components/EpisodeDeletionDialog";
+import { PinsProvider } from "../src/state/pins";  // ← ADD THIS LINE
 
 export default function RootLayout() {
   return (
-    <ThemeProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}><ThemeProvider>
       <PlayerProvider>
-        <PinProvider>
-          <AppShell>
+        <PinsProvider>
+          <EpisodeDeletionProvider><SharePinProvider><AppShell>
             <Stack screenOptions={{ headerShown: false }} />
-          </AppShell>
-        </PinProvider>
+          </AppShell></SharePinProvider></EpisodeDeletionProvider>
+        </PinsProvider>
       </PlayerProvider>
-    </ThemeProvider>
+    </ThemeProvider></GestureHandlerRootView>
   );
 }

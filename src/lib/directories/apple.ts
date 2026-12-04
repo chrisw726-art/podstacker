@@ -1,30 +1,37 @@
-import { Podcast } from "../../types/podcast";
+import type { Podcast } from "../../types/podcast";
 
-export async function searchApplePodcasts(term: string): Promise<Podcast[]> {
-  const q = encodeURIComponent(term.trim());
-  const url = `https://itunes.apple.com/search?media=podcast&term=${q}&limit=25`;
+type AppleSearchOptions = { country?: string; limit?: number; signal?: AbortSignal };
 
-  const res = await fetch(url);
-  if (!res.ok) throw new Error("Apple search failed");
+export function appleString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
 
-  const data = await res.json();
+export function normalizeApplePodcast(record: unknown): Podcast | undefined {
+  if (!record || typeof record !== "object") return undefined;
+  const item = record as Record<string, unknown>;
+  const feedUrl = appleString(item.feedUrl);
+  if (!feedUrl) return undefined;
+  return {
+    id: "apple:" + (item.collectionId ?? item.trackId ?? feedUrl),
+    title: appleString(item.collectionName) ?? appleString(item.trackName) ?? "Unknown",
+    publisher: appleString(item.artistName) ?? appleString(item.collectionArtistName),
+    artworkUrl: appleString(item.artworkUrl600) ?? appleString(item.artworkUrl100),
+    description: appleString(item.description),
+    language: appleString(item.language),
+    feedUrl,
+    source: "apple",
+    addedAt: Date.now(),
+  };
+}
 
-  const results: Podcast[] = (data?.results ?? [])
-    .map((r: any) => {
-      const feedUrl = r?.feedUrl;
-      if (!feedUrl) return null;
+export async function searchApplePodcasts(term: string, options: AppleSearchOptions = {}): Promise<Podcast[]> {
+  const query = encodeURIComponent(term.trim());
+  const country = options.country ? "&country=" + encodeURIComponent(options.country) + "&entity=podcast" : "";
+  const url = "https://itunes.apple.com/search?media=podcast&term=" + query + "&limit=" + (options.limit ?? 25) + country;
+  const response = await fetch(url, options.signal ? { signal: options.signal } : undefined);
+  if (!response.ok) throw new Error("Apple search failed");
 
-      return {
-        id: `apple:${r.collectionId ?? r.trackId ?? feedUrl}`,
-        title: r.collectionName ?? r.trackName ?? "Unknown",
-        publisher: r.artistName ?? r.collectionArtistName,
-        artworkUrl: r.artworkUrl600 ?? r.artworkUrl100,
-        feedUrl,
-        source: "apple",
-        addedAt: Date.now()
-      } as Podcast;
-    })
-    .filter(Boolean);
-
-  return results;
+  const data = await response.json();
+  const records: unknown[] = Array.isArray(data?.results) ? data.results : [];
+  return records.map(normalizeApplePodcast).filter((podcast): podcast is Podcast => Boolean(podcast));
 }
