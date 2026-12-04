@@ -1,6 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),load=require('./load-typescript.cjs');
 const policy=load('src/lib/pinSharing.ts'),clone=x=>JSON.parse(JSON.stringify(x));
 const pin={id:'pin',podcastId:'p',episodeId:'e',positionSeconds:4925.25,endSeconds:5202.75,title:'A moment 😀',note:'PRIVATE NOTE',podcastTitle:'The show',episodeTitle:'The episode',audioUrl:'https://media.publisher.com/episode.mp3?utm_source=podcast',createdAt:1,podcastArtwork:'https://images.publisher.com/cover.jpg',feedUrl:'https://feeds.publisher.com/rss'};
+function shareParams(value){const url=new URL(value),payload=url.searchParams.get('p');if(payload===null)return url.searchParams;const query=require('lz-string').decompressFromEncodedURIComponent(payload);assert.equal(typeof query,'string');return new URLSearchParams(query);}
 const empty={library:{},episodes:{},downloads:{}};
 function fixture(options={}){
  const values={library:options.library??{},episodes:options.episodes??{},downloads:options.downloads??{}};
@@ -12,7 +13,7 @@ function fixture(options={}){
 test('independent Pins share original publisher and original fractional episode bounds, never local audio/notes',async()=>{
  const saved={...pin,independentAudio:{uri:'file:///app/podstacker-pin-clips/pin.m4a',durationSeconds:277.5,sizeBytes:5000,createdAt:2}};
  const f=fixture({saved:{p:[saved]}}),metadata=await f.api.preparePinShare(saved),url=new URL(policy.buildPinShareUrl(metadata));
- assert.equal(url.searchParams.get('audio'),pin.audioUrl);assert.equal(url.searchParams.get('start'),'4925.25');assert.equal(url.searchParams.get('end'),'5202.75');assert.ok(!url.href.includes('file'));assert.ok(!JSON.stringify(metadata).includes('PRIVATE NOTE'));assert.deepEqual(f.writes,[]);assert.deepEqual(f.saved.p[0],saved);
+ const params=shareParams(url.href);assert.equal(params.get('audio'),pin.audioUrl);assert.equal(params.get('start'),'4925.25');assert.equal(params.get('end'),'5202.75');assert.equal(params.has('note'),false);assert.equal(params.has('feedUrl'),false);assert.ok(!params.toString().includes(encodeURIComponent(saved.independentAudio.uri)));assert.ok(!url.href.includes('file'));assert.ok(!JSON.stringify(metadata).includes('PRIVATE NOTE'));assert.deepEqual(f.writes,[]);assert.deepEqual(f.saved.p[0],saved);
 });
 test('sharing survives original episode/download/Library deletion using only Pin snapshots',async()=>{
  const f=fixture();const metadata=await f.api.preparePinShare(pin);assert.equal(metadata.podcast,pin.podcastTitle);assert.equal(metadata.episode,pin.episodeTitle);assert.equal(metadata.audioUrl,pin.audioUrl);assert.deepEqual(f.values,empty);assert.deepEqual(f.writes,[]);
@@ -75,4 +76,14 @@ test('valid-JSON malformed caches do not prevent sharing a complete self-describ
 });
 test('RSS webpage recovery excludes self/enclosure XML links and selects a real alternate HTML page',async t=>{
  const xml='<rss><channel><item><title>Episode</title><guid>e</guid><link rel="self" href="https://feeds.publisher.com/episode.xml"/><link rel="enclosure" href="https://media.publisher.com/x.mp3"/><link rel="alternate" type="text/html" href="https://publisher.com/episode"/><enclosure url="https://media.publisher.com/e.mp3"/></item></channel></rss>';t.mock.method(global,'fetch',async()=>({ok:true,text:async()=>xml}));const rss=load('src/lib/rss.ts'),episodes=await rss.fetchEpisodesFromFeed('p','https://feeds.publisher.com/rss');assert.equal(episodes[0].episodeUrl,'https://publisher.com/episode');assert.equal(episodes[0].audioUrl,'https://media.publisher.com/e.mp3');
+});
+
+
+test('Fix1 exact user-pasted public metadata produces the same shorter original for snapshot and cached legacy Pins',async()=>{
+ const example=require('./fixtures/pin-sharing-public-peptide-user-link.json'),m=example.metadata;
+ const saved={id:'public-example',podcastId:'peptides',episodeId:'public-episode',title:m.title,positionSeconds:m.startSeconds,endSeconds:m.endSeconds,createdAt:1,podcastTitle:m.podcast,episodeTitle:m.episode,audioUrl:m.audioUrl,podcastArtwork:m.artworkUrl,episodeUrl:m.episodeUrl,note:'PRIVATE_NOTE_MUST_NOT_SHARE',independentAudio:{uri:'file:///private/clip.m4a',durationSeconds:m.endSeconds-m.startSeconds,sizeBytes:1000,createdAt:1}};
+ const current=fixture({saved:{peptides:[saved]}}),snapshot=await current.api.preparePinShare(saved);
+ const legacy={...saved,podcastTitle:undefined,episodeTitle:undefined,audioUrl:undefined,podcastArtwork:undefined,episodeUrl:undefined};
+ const older=fixture({saved:{peptides:[legacy]},library:{peptides:{id:'peptides',title:m.podcast,artworkUrl:m.artworkUrl}},episodes:{peptides:[{id:'public-episode',podcastId:'peptides',title:m.episode,audioUrl:m.audioUrl,episodeUrl:m.episodeUrl}]}}),recovered=await older.api.preparePinShare(legacy);
+ assert.deepEqual(recovered,snapshot);const left=policy.buildPinShareLinks(snapshot),right=policy.buildPinShareLinks(recovered);assert.deepEqual(left,right);assert.equal(left.uncompressedUrl.length,591);assert.equal(left.compressedUrl.length,641);assert.equal(left.fallbackReason,'not-shorter');assert.equal(left.url,left.uncompressedUrl);assert.deepEqual(current.writes,[]);assert.deepEqual(older.writes,[]);assert.ok(!JSON.stringify(snapshot).includes('PRIVATE_NOTE'));assert.ok(!JSON.stringify(snapshot).includes('file:///'));
 });

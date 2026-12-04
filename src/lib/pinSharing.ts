@@ -1,7 +1,10 @@
+import { compressToEncodedURIComponent } from "lz-string";
+
 /** Pure public-link policy. No network, playback, storage or clipboard side effects. */
 export const PIN_SHARE_ENDPOINT = "https://podstacker.app/player";
 export const MAX_PIN_SHARE_URL_LENGTH = 16000;
-export const MAX_PERSONAL_MESSAGE_LENGTH = 2000;
+export const MAX_COMPRESSED_PIN_PAYLOAD_LENGTH = 4096;
+export const MAX_DECOMPRESSED_PIN_QUERY_LENGTH = 16384;
 
 export type ShareablePin = {
   title: string;
@@ -15,7 +18,7 @@ export type ShareablePin = {
   /** Used only to reject private sources. The feed URL is never shared. */
   feedUrl?: string;
 };
-export type PinShareErrorCode = "MISSING_AUDIO" | "UNSUPPORTED_URL" | "PRIVATE_SOURCE" | "HTTP_AUDIO" | "INVALID_TIMESTAMPS" | "MISSING_METADATA" | "URL_TOO_LONG" | "MESSAGE_TOO_LONG" | "INVALID_MESSAGE";
+export type PinShareErrorCode = "MISSING_AUDIO" | "UNSUPPORTED_URL" | "PRIVATE_SOURCE" | "HTTP_AUDIO" | "INVALID_TIMESTAMPS" | "MISSING_METADATA" | "URL_TOO_LONG";
 export class PinShareError extends Error {
   constructor(public readonly code: PinShareErrorCode, message: string) { super(message); this.name = "PinShareError"; }
 }
@@ -157,30 +160,90 @@ function requiredText(value: unknown): string {
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) throw new PinShareError("MISSING_METADATA", "This Pin's text metadata contains unsupported characters. Edit its title or refresh the original episode and try again.");
   return value.trim();
 }
-export function buildPinShareUrl(metadata: ShareablePin): string {
+/** Validate before encoding or compression. No private input reaches the codec. */
+function createValidatedPinShareQuery(metadata: ShareablePin): URLSearchParams {
   if (!metadata || typeof metadata.audioUrl !== "string" || !metadata.audioUrl.trim()) throw new PinShareError("MISSING_AUDIO", "This Pin has no original publisher audio URL. Refresh its original podcast metadata; a local clip cannot be shared as a public link.");
   validatePublicRemoteUrl(metadata.audioUrl);
   if (metadata.feedUrl) validatePublicRemoteUrl(metadata.feedUrl, { allowHttp: true });
   const start = metadata.startSeconds, end = metadata.endSeconds;
   if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) throw new PinShareError("INVALID_TIMESTAMPS", "This Pin needs valid original start and end timestamps, with the end after the start. No listening position was changed.");
-  const url = new URL(PIN_SHARE_ENDPOINT);
-  url.searchParams.set("audio", metadata.audioUrl);
-  url.searchParams.set("title", requiredText(metadata.title));
-  url.searchParams.set("podcast", requiredText(metadata.podcast));
-  url.searchParams.set("episode", requiredText(metadata.episode));
-  url.searchParams.set("start", String(Object.is(start, -0) ? 0 : start));
-  url.searchParams.set("end", String(end));
-  if (metadata.artworkUrl) { validatePublicRemoteUrl(metadata.artworkUrl); url.searchParams.set("artwork", metadata.artworkUrl); }
-  if (metadata.episodeUrl) { validatePublicRemoteUrl(metadata.episodeUrl); url.searchParams.set("episodeUrl", metadata.episodeUrl); }
-  const generated = url.toString();
-  if (generated.length > MAX_PIN_SHARE_URL_LENGTH) throw new PinShareError("URL_TOO_LONG", longUrlMessage);
-  return generated;
+  const query = new URLSearchParams();
+  query.set("audio", metadata.audioUrl);
+  query.set("title", requiredText(metadata.title));
+  query.set("podcast", requiredText(metadata.podcast));
+  query.set("episode", requiredText(metadata.episode));
+  query.set("start", String(Object.is(start, -0) ? 0 : start));
+  query.set("end", String(end));
+  if (metadata.artworkUrl) { validatePublicRemoteUrl(metadata.artworkUrl); query.set("artwork", metadata.artworkUrl); }
+  if (metadata.episodeUrl) { validatePublicRemoteUrl(metadata.episodeUrl); query.set("episodeUrl", metadata.episodeUrl); }
+  return query;
 }
-/** Only an explicitly entered personal message is appended. Pin notes are never read. */
-export function buildPinShareMessage(metadata: ShareablePin, url: string, personalMessage = ""): string {
-  if (url !== buildPinShareUrl(metadata)) throw new PinShareError("UNSUPPORTED_URL", "The sharing link does not match this Pin. Close sharing and try again.");
-  if (typeof personalMessage !== "string" || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(personalMessage)) throw new PinShareError("INVALID_MESSAGE", "The personalized message contains unsupported characters. Please edit it and try again.");
-  if (personalMessage.length > MAX_PERSONAL_MESSAGE_LENGTH) throw new PinShareError("MESSAGE_TOO_LONG", "Keep the personalized message to 2,000 characters or fewer. Nothing has been shared.");
-  const personal = personalMessage.trim();
-  return (personal ? personal + "\n\n" : "") + `Check out this moment from ${metadata.podcast.trim()}.\n\n${metadata.title.trim()}\n\nListen here:\n${url}\n\nShared with PodStacker.`;
+
+export type PinShareLinkResult = {
+  url: string;
+  uncompressedUrl: string;
+  compressedUrl?: string;
+  format: "compressed" | "uncompressed";
+  queryLength: number;
+  compressedPayloadLength?: number;
+  fallbackReason?: "not-shorter" | "compression-failed" | "compressed-url-encoding-failed" | "compressed-payload-limit" | "decompressed-query-limit";
+};
+
+/** Retained original link format, with the original final-URL size limit. */
+export function buildUncompressedPinShareUrl(metadata: ShareablePin): string {
+  const url = PIN_SHARE_ENDPOINT + "?" + createValidatedPinShareQuery(metadata).toString();
+  if (url.length > MAX_PIN_SHARE_URL_LENGTH) throw new PinShareError("URL_TOO_LONG", longUrlMessage);
+  return url;
+}
+
+/** Compare complete encoded links, never shortened/truncated metadata. The website
+ * expects an LZ-string URI-component compressed query string, not JSON.
+ */
+export function buildPinShareLinks(metadata: ShareablePin): PinShareLinkResult {
+  const query = createValidatedPinShareQuery(metadata).toString();
+  const uncompressedUrl = PIN_SHARE_ENDPOINT + "?" + query;
+  let compressedUrl: string | undefined;
+  let compressedPayloadLength: number | undefined;
+  let fallbackReason: PinShareLinkResult["fallbackReason"] = "decompressed-query-limit";
+  // Bound work and honor the website's decompressed rich-preview limit first.
+  if (query.length <= MAX_DECOMPRESSED_PIN_QUERY_LENGTH) {
+    try {
+      const payload = compressToEncodedURIComponent(query);
+      if (typeof payload !== "string" || !payload || !/^[A-Za-z0-9+$-]+$/.test(payload)) {
+        fallbackReason = "compression-failed";
+      } else {
+        compressedPayloadLength = payload.length;
+        if (payload.length > MAX_COMPRESSED_PIN_PAYLOAD_LENGTH) fallbackReason = "compressed-payload-limit";
+        else {
+          try {
+            const outer = new URLSearchParams();
+            // Supply the raw codec result ONCE: URLSearchParams preserves '+' as
+            // %2B. Pre-encoding here would incorrectly double-encode the payload.
+            outer.set("p", payload);
+            compressedUrl = PIN_SHARE_ENDPOINT + "?" + outer.toString();
+            if (compressedUrl.length < uncompressedUrl.length && compressedUrl.length <= MAX_PIN_SHARE_URL_LENGTH) {
+              return { url: compressedUrl, uncompressedUrl, compressedUrl, format: "compressed", queryLength: query.length, compressedPayloadLength };
+            }
+            fallbackReason = "not-shorter";
+          } catch {
+            // A serializer problem is separate from a compressor failure. Neither
+            // exposes the underlying exception or changes the safe original link.
+            fallbackReason = "compressed-url-encoding-failed";
+          }
+        }
+      }
+    } catch {
+      // Compression is optional. Public-source validation has already passed;
+      // a codec/runtime failure can only fall back to the complete original link.
+      fallbackReason = "compression-failed";
+    }
+  }
+  if (uncompressedUrl.length > MAX_PIN_SHARE_URL_LENGTH) throw new PinShareError("URL_TOO_LONG", longUrlMessage);
+  return { url: uncompressedUrl, uncompressedUrl, ...(compressedUrl ? { compressedUrl } : {}), format: "uncompressed", queryLength: query.length,
+    ...(compressedPayloadLength !== undefined ? { compressedPayloadLength } : {}), fallbackReason };
+}
+
+/** One selected URL is used by the existing sheet, clipboard and native sharing. */
+export function buildPinShareUrl(metadata: ShareablePin): string {
+  return buildPinShareLinks(metadata).url;
 }

@@ -1,5 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),load=require('./load-typescript.cjs');
 const api=load('src/lib/pinSharing.ts');
+const codec=require('lz-string');
+function unpacked(value){const url=new URL(value),payload=url.searchParams.get('p');return{origin:url.origin,pathname:url.pathname,href:url.href,searchParams:payload===null?url.searchParams:new URLSearchParams(codec.decompressFromEncodedURIComponent(payload))};}
 const nativeUrl={URL:global.URL,URLSearchParams:global.URLSearchParams};
 const expoUrl=require('whatwg-url-without-unicode');
 const base=()=>({title:'Test Pin',podcast:'The Podcast',episode:'An episode',audioUrl:'https://cdn.example.org/episode.mp3',startSeconds:4925.125,endSeconds:5202.75});
@@ -8,20 +10,20 @@ function errorCode(fn,code){assert.throws(fn,error=>error instanceof api.PinShar
 for(const [name,implementation] of [['Node URL',nativeUrl],['installed Expo Android URL',expoUrl]]){
  const run=(title,fn)=>test(name+': '+title,()=>using(implementation,fn));
  run('exact production endpoint and contract parameter names use original fractional seconds',()=>{
-  const value=base(),url=new URL(api.buildPinShareUrl(value));assert.equal(url.origin+url.pathname,'https://podstacker.app/player');
+  const value=base(),url=unpacked(api.buildPinShareUrl(value));assert.equal(url.origin+url.pathname,'https://podstacker.app/player');
   assert.deepEqual([...url.searchParams.keys()],['audio','title','podcast','episode','start','end']);for(const field of ['title','podcast','episode'])assert.equal(url.searchParams.get(field),value[field]);assert.equal(url.searchParams.get('audio'),value.audioUrl);assert.equal(url.searchParams.get('start'),'4925.125');assert.equal(url.searchParams.get('end'),'5202.75');
  });
  run('encoding round trips Unicode, emoji, punctuation, ampersands and nested public tracking queries',()=>{
   const value={...base(),title:'日本語 🎙️ “Moments” & why? #1 + /',podcast:'Français — Schöne Grüße',episode:'A = B & C? 🏃',audioUrl:'https://dts.podtrac.com/redirect.mp3/feeds.soundcloud.com/stream/a.mp3?utm_source=PodStacker&redirect='+encodeURIComponent('https://cdn.example.org/a%20b.mp3?campaign=public&episode=4'),artworkUrl:'https://images.example.org/cover%20art.jpg?v=2',episodeUrl:'https://publisher.example.org/episode?id=4&campaign=public',feedUrl:'https://feeds.example.org/rss'};
-  const url=new URL(api.buildPinShareUrl(value));for(const field of ['title','podcast','episode'])assert.equal(url.searchParams.get(field),value[field]);assert.equal(url.searchParams.get('audio'),value.audioUrl);assert.equal(url.searchParams.get('artwork'),value.artworkUrl);assert.equal(url.searchParams.get('episodeUrl'),value.episodeUrl);assert.equal(url.searchParams.has('feedUrl'),false);
+  const url=unpacked(api.buildPinShareUrl(value));for(const field of ['title','podcast','episode'])assert.equal(url.searchParams.get(field),value[field]);assert.equal(url.searchParams.get('audio'),value.audioUrl);assert.equal(url.searchParams.get('artwork'),value.artworkUrl);assert.equal(url.searchParams.get('episodeUrl'),value.episodeUrl);assert.equal(url.searchParams.has('feedUrl'),false);
  });
  run('optional metadata is omitted without invented values or local independent audio',()=>{
   const value={...base(),independentAudio:{uri:'file:///private/device/clip.m4a',durationSeconds:277.625},note:'NEVER SHARE PRIVATE NOTES',positionSeconds:0};
-  const link=api.buildPinShareUrl(value),url=new URL(link);assert.equal(url.searchParams.get('start'),'4925.125');assert.equal(url.searchParams.get('audio'),value.audioUrl);assert.equal(url.searchParams.has('artwork'),false);assert.equal(url.searchParams.has('episodeUrl'),false);assert.ok(!link.includes('private')&&!link.includes('device')&&!link.includes('NEVER'));
+  const link=api.buildPinShareUrl(value),url=unpacked(link);assert.equal(url.searchParams.get('start'),'4925.125');assert.equal(url.searchParams.get('audio'),value.audioUrl);assert.equal(url.searchParams.has('artwork'),false);assert.equal(url.searchParams.has('episodeUrl'),false);assert.ok(!link.includes('private')&&!link.includes('device')&&!link.includes('NEVER'));
  });
  run('invalid timestamps reject without coercing null, empty strings, booleans or saved playback position',()=>{
   for(const patch of [{startSeconds:NaN},{startSeconds:Infinity},{endSeconds:-Infinity},{startSeconds:-1},{startSeconds:null},{startSeconds:''},{startSeconds:'4925.125'},{startSeconds:true},{endSeconds:undefined},{endSeconds:4925.125},{endSeconds:4000}])errorCode(()=>api.buildPinShareUrl({...base(),...patch}),'INVALID_TIMESTAMPS');
-  const zero=new URL(api.buildPinShareUrl({...base(),startSeconds:-0,endSeconds:1}));assert.equal(zero.searchParams.get('start'),'0');
+  const zero=unpacked(api.buildPinShareUrl({...base(),startSeconds:-0,endSeconds:1}));assert.equal(zero.searchParams.get('start'),'0');
  });
  run('older incomplete Pins show useful safe errors rather than sharing local files or fabricating metadata',()=>{
   for(const audioUrl of ['',undefined,null])errorCode(()=>api.buildPinShareUrl({...base(),audioUrl}),'MISSING_AUDIO');
@@ -57,12 +59,13 @@ for(const [name,implementation] of [['Node URL',nativeUrl],['installed Expo Andr
  run('optional included artwork/episode URLs receive the same privacy protection',()=>{
   for(const field of ['artworkUrl','episodeUrl'])for(const value of ['file:///private/cover.jpg','https://user:SECRET@images.example.org/cover.jpg','https://images.example.org/a?token=SECRET','https://127.0.0.1/cover.jpg'])assert.throws(()=>api.buildPinShareUrl({...base(),[field]:value}),api.PinShareError);
  });
- run('personalized share message uses only deliberate text and never reads private notes',()=>{
-  const value={...base(),note:'MY_PRIVATE_NOTE',notes:'ANOTHER_PRIVATE_NOTE'},url=api.buildPinShareUrl(value),message=api.buildPinShareMessage(value,url,'Thought you would enjoy this 🎧');assert.ok(message.startsWith('Thought you would enjoy this 🎧\n\n'));assert.ok(message.includes('Check out this moment from The Podcast.'));assert.ok(message.includes('\nTest Pin\n'));assert.ok(message.includes('Listen here:\n'+url));assert.ok(message.endsWith('Shared with PodStacker.'));assert.ok(!message.includes('PRIVATE_NOTE'));assert.ok(!api.buildPinShareMessage(value,url).startsWith('\n'));
-  errorCode(()=>api.buildPinShareMessage(value,url,'x'.repeat(api.MAX_PERSONAL_MESSAGE_LENGTH+1)),'MESSAGE_TOO_LONG');errorCode(()=>api.buildPinShareMessage(value,'https://attacker.example.org/private'),'UNSUPPORTED_URL');
+ run('URL-only payload excludes notes and keeps all eight playback fields without additional text',()=>{
+  const value={...base(),artworkUrl:'https://images.example.org/cover.jpg',episodeUrl:'https://publisher.example.org/episode',note:'MY_PRIVATE_NOTE',notes:'ANOTHER_PRIVATE_NOTE'},link=api.buildPinShareUrl(value),url=unpacked(link);
+  assert.equal(link,link.trim());assert.ok(!/\s/.test(link));assert.equal(new URL(link).origin+new URL(link).pathname,api.PIN_SHARE_ENDPOINT);assert.deepEqual([...url.searchParams.keys()],['audio','title','podcast','episode','start','end','artwork','episodeUrl']);
+  for(const [key,expected] of Object.entries({audio:value.audioUrl,title:value.title,podcast:value.podcast,episode:value.episode,start:String(value.startSeconds),end:String(value.endSeconds),artwork:value.artworkUrl,episodeUrl:value.episodeUrl}))assert.equal(url.searchParams.get(key),expected);assert.equal(url.searchParams.has('note'),false);assert.equal(url.searchParams.has('notes'),false);assert.ok(!url.searchParams.toString().includes('PRIVATE_NOTE'));
  });
  run('excessively long links reject without truncating publisher URLs or mutating Pins',()=>{
-  const value={...base(),title:'x'.repeat(api.MAX_PIN_SHARE_URL_LENGTH)},before=JSON.stringify(value);errorCode(()=>api.buildPinShareUrl(value),'URL_TOO_LONG');assert.equal(JSON.stringify(value),before);
+  const value={...base(),title:'x'.repeat(api.MAX_DECOMPRESSED_PIN_QUERY_LENGTH+1)},before=JSON.stringify(value);errorCode(()=>api.buildPinShareUrl(value),'URL_TOO_LONG');assert.equal(JSON.stringify(value),before);
   errorCode(()=>api.buildPinShareUrl({...base(),audioUrl:'https://audio.example.org/'+'x'.repeat(api.MAX_PIN_SHARE_URL_LENGTH)}),'URL_TOO_LONG');
  });
 }

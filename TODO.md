@@ -1,6 +1,25 @@
 # PODSTACKER DESIGN IMPLEMENTATION TODO
 
-Last Updated: January 27, 2026
+Last Updated: December 3, 2026
+
+---
+
+## Current release status — Phase4 sharing ACCEPTED
+
+- [x] **Phase4 Final accepted December 3, 2026**: owner-reported Samsung Galaxy S24+ physical acceptance, all seven core phone tests passed. Codex did not perform those seven tests.
+- [x] The accepted Final APK and all previous APKs are preserved; no new APK or functionality change is required for acceptance documentation.
+- Android Phase4 changes are approved for commit and push; final commit IDs are reported with delivery.
+- [x] Website favicon remains a separate delivery: commit **5353d5877c67fcb2e9362688d48b63e1f5402229**; [successful verified Vercel deployment](https://vercel.com/chrisw726-arts-projects/podstacker-web/5gJ2fydA12SSBXSrWMaJCSS6cTGf).
+
+### Outstanding before public release
+
+- [ ] Facebook: before public release, test URL-only sharing, artwork/title/domain preview, clickable playback and original clip bounds on real receiving devices. Testing is intentionally deferred and was not part of Phase4 core acceptance.
+- [ ] Facebook Messenger: perform the corresponding real-device URL-only share/preview/playback tests before public release. Testing is intentionally deferred; do not represent it as completed.
+- [ ] Android lint NewApi: review/remediate android/app/src/main/res/values/styles.xml:12 (android:windowSplashScreenBehavior requires API33 while minSdk24), then rerun full release lint.
+- [ ] Android lint NotificationPermission: review/remediate the POST_NOTIFICATIONS finding for expo.modules.audio.service.AudioControlsService in AndroidManifest.xml analysis, preserving existing media/background behavior, then rerun full release lint.
+- [ ] Android lint warnings: triage all 27 existing warnings, fix actionable findings or record an explicit pre-release disposition, and rerun the full check. Full lint currently has 2 errors and 27 warnings; do not describe it as passing.
+
+**Phase5 (short links and online storage): indefinitely deferred, not started.** The older design-roadmap phase headings below are historical and do not authorize beginning Phase5 or unrelated work.
 
 ---
 

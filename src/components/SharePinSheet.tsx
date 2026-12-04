@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Share, Text, TextInput, View } from "react-native";
+import { Image, Modal, Pressable, ScrollView, Share, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,7 +7,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { MetalButton, MetalSurface } from "./Metal";
 import type { Pin } from "../types/podcast";
 import { preparePinShare } from "../lib/sharePinMetadata";
-import { buildPinShareMessage, buildPinShareUrl, MAX_PERSONAL_MESSAGE_LENGTH, PinShareError, type ShareablePin } from "../lib/pinSharing";
+import { buildPinShareUrl, PinShareError, type ShareablePin } from "../lib/pinSharing";
 import { formatPinTime } from "../lib/pinStoragePresentation";
 
 type SharePinContextValue = { openSharePin: (pin: Pin) => void };
@@ -40,14 +40,14 @@ export function SharePinSheet({ pin, onClose }: { pin: Pin; onClose: () => void 
   const theme = useTheme(), insets = useSafeAreaInsets();
   const [prepared, setPrepared] = useState<{ pin: Pin; metadata: ShareablePin; url: string } | null>(null);
   const [loading, setLoading] = useState(true), [attempt, setAttempt] = useState(0);
-  const [message, setMessage] = useState(""), [error, setError] = useState<string | null>(null), [status, setStatus] = useState("");
+  const [error, setError] = useState<string | null>(null), [status, setStatus] = useState("");
   const [busy, setBusy] = useState<"share" | "copy" | null>(null);
   const activeRequest = useRef(0), mounted = useRef(true), actionBusy = useRef(false);
   const currentPin = useRef(pin); currentPin.current = pin;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++activeRequest.current; }; }, []);
   useEffect(() => {
     const request = ++activeRequest.current;
-    setPrepared(null); setLoading(true); setError(null); setStatus(""); setMessage("");
+    setPrepared(null); setLoading(true); setError(null); setStatus("");
     void preparePinShare(pin).then(metadata => {
       const url = buildPinShareUrl(metadata);
       if (mounted.current && activeRequest.current === request) setPrepared({ pin, metadata, url });
@@ -57,7 +57,6 @@ export function SharePinSheet({ pin, onClose }: { pin: Pin; onClose: () => void 
     return () => { if (activeRequest.current === request) ++activeRequest.current; };
   }, [pin, attempt]);
   const ready = prepared?.pin === pin ? prepared : null;
-  const messageTooLong = message.length > MAX_PERSONAL_MESSAGE_LENGTH;
   const close = () => { if (!actionBusy.current) onClose(); };
   async function runAction(kind: "share" | "copy") {
     if (actionBusy.current || !ready || loading) return;
@@ -67,25 +66,23 @@ export function SharePinSheet({ pin, onClose }: { pin: Pin; onClose: () => void 
       if (kind === "copy") {
         const copied = await Clipboard.setStringAsync(selected.url);
         if (copied === false) throw new Error("Clipboard operation failed");
-        if (mounted.current && currentPin.current === selected.pin) setStatus("Link copied");
+        if (mounted.current && currentPin.current === selected.pin) setStatus("URL copied");
       } else {
-        const outgoing = buildPinShareMessage(selected.metadata, selected.url, message);
-        const result = await Share.share({ title: selected.metadata.title, message: outgoing });
+        const result = await Share.share({ message: selected.url });
         if (mounted.current && currentPin.current === selected.pin) setStatus(result.action === Share.dismissedAction ? "Sharing canceled" : "Sharing options closed. You can share again or copy the link.");
       }
     } catch (reason) {
-      if (mounted.current && currentPin.current === selected.pin) setError(publicError(reason, kind === "copy" ? "Could not copy the link. Please try Copy Link again." : "Could not open sharing options. Please try again or use Copy Link."));
+      if (mounted.current && currentPin.current === selected.pin) setError(publicError(reason, kind === "copy" ? "Could not copy the URL. Please try Copy URL again." : "Could not open sharing options. Please try again or use Copy URL."));
     } finally {
       actionBusy.current = false;
       if (mounted.current && currentPin.current === selected.pin) setBusy(null);
     }
   }
   return <Modal visible transparent animationType="fade" onRequestClose={close} statusBarTranslucent>
-    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
       <View style={{ flex: 1, justifyContent: "flex-end", paddingHorizontal: 12, paddingTop: insets.top + 12, paddingBottom: Math.max(12, insets.bottom), backgroundColor: "#000000B8" }}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close Share Pin" onPress={close} disabled={!!busy} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
         <MetalSurface testID="share-pin-sheet" style={{ width: "100%", maxWidth: 560, maxHeight: "100%", alignSelf: "center" }} contentStyle={{ padding: 18, flexShrink: 1 }}>
-          <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" accessibilityViewIsModal contentContainerStyle={{ gap: 14 }}>
+          <ScrollView style={{ flexShrink: 1 }} accessibilityViewIsModal contentContainerStyle={{ gap: 14 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <Ionicons name="share-social-outline" size={24} color={theme.brandPrimary} />
               <Text accessibilityRole="header" style={{ color: theme.textPrimary, fontSize: 24, fontWeight: "800", flex: 1 }}>Share Pin</Text>
@@ -102,25 +99,17 @@ export function SharePinSheet({ pin, onClose }: { pin: Pin; onClose: () => void 
                 </View>
               </View>
               <Text style={{ color: theme.brandPrimary, fontSize: 12, fontWeight: "700" }}>{formatPinTime(ready.metadata.endSeconds - ready.metadata.startSeconds)} clip · {formatPinTime(ready.metadata.startSeconds)} → {formatPinTime(ready.metadata.endSeconds)}</Text>
-              <View style={{ gap: 7 }}>
-                <Text style={{ color: theme.textPrimary, fontSize: 13, fontWeight: "700" }}>Personal message <Text style={{ color: theme.textTertiary, fontWeight: "400" }}>(optional)</Text></Text>
-                <TextInput testID="share-pin-message" accessibilityLabel="Personal message, optional" multiline value={message} editable={!busy} onChangeText={value => { setMessage(value); setError(null); setStatus(""); }} placeholder="What would you like to say?" placeholderTextColor={theme.textTertiary} textAlignVertical="top" style={{ minHeight: 72, maxHeight: 144, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: messageTooLong ? theme.error : theme.divider, backgroundColor: theme.surfaceVariant, color: theme.textPrimary, fontSize: 14, lineHeight: 20 }} />
-                <Text testID="share-pin-message-count" style={{ color: messageTooLong ? theme.error : theme.textTertiary, fontSize: 11, textAlign: "right" }}>{message.length}/{MAX_PERSONAL_MESSAGE_LENGTH}</Text>
-                {messageTooLong && <Text accessibilityRole="alert" style={{ color: theme.error, fontSize: 12 }}>Please shorten your message to {MAX_PERSONAL_MESSAGE_LENGTH} characters. Copy Link is still available.</Text>}
-              </View>
               <Text style={{ color: theme.textSecondary, fontSize: 12, lineHeight: 18 }}>Anyone with this link can access the displayed Pin information and listen in a browser. Private Pin notes stay private.</Text>
             </>}
             {error && <Text testID="share-pin-error" accessibilityRole="alert" style={{ color: theme.error, fontSize: 13, lineHeight: 20 }}>{error}</Text>}
             {!!status && <Text testID="share-pin-status" accessibilityLiveRegion="polite" style={{ color: theme.brandPrimary, fontSize: 13, fontWeight: "700" }}>{status}</Text>}
             {!loading && !ready && <View style={{ height: 46 }}><MetalButton testID="share-pin-retry" label="Try again" icon="refresh-outline" onPress={() => setAttempt(value => value + 1)} /></View>}
             {ready && <View style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ height: 48, flex: 1 }}><MetalButton testID="share-pin-send" label={busy === "share" ? "Opening…" : "Share"} icon="share-social-outline" tone="accent" disabled={!!busy || messageTooLong} onPress={() => void runAction("share")} /></View>
-              <View style={{ height: 48, flex: 1 }}><MetalButton testID="share-pin-copy" label={busy === "copy" ? "Copying…" : "Copy Link"} icon="copy-outline" disabled={!!busy} onPress={() => void runAction("copy")} /></View>
+              <View style={{ height: 48, flex: 1 }}><MetalButton testID="share-pin-send" label={busy === "share" ? "Opening…" : "Share"} icon="share-social-outline" tone="accent" disabled={!!busy} onPress={() => void runAction("share")} /></View>
+              <View style={{ height: 48, flex: 1 }}><MetalButton testID="share-pin-copy" label={busy === "copy" ? "Copying…" : "Copy URL"} icon="copy-outline" disabled={!!busy} onPress={() => void runAction("copy")} /></View>
             </View>}
-            <View style={{ height: 44 }}><MetalButton testID="share-pin-cancel" label="Close" disabled={!!busy} onPress={close} /></View>
           </ScrollView>
         </MetalSurface>
       </View>
-    </KeyboardAvoidingView>
   </Modal>;
 }

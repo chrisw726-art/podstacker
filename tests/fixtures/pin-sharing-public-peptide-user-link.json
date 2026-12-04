@@ -1,0 +1,21 @@
+{
+  "classification": "Exact user-pasted public link, matched byte-for-byte against generated original query",
+  "metadata": {
+    "audioUrl": "https://dts.podtrac.com/redirect.mp3/traffic.libsyn.com/secure/50af0a84-de82-40a9-8986-1f86f5983694/222_ten_peptides_to_watch_2027.mp3?dest-id=3467195",
+    "title": "Moment at 0:07",
+    "podcast": "The Peptide Podcast",
+    "episode": "10 Peptides to Watch in 2027",
+    "startSeconds": 7.681000232696533,
+    "endSeconds": 15.718000411987305,
+    "artworkUrl": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts122/v4/4b/8a/7c/4b8a7caf-d907-3440-27c3-0a63e0d6c247/mza_17951564962111534520.jpg/600x600bb.jpg",
+    "episodeUrl": "https://pepties.com/10-peptides-to-watch-in-2027/"
+  },
+  "originalUrl": "https://podstacker.app/player?audio=https%3A%2F%2Fdts.podtrac.com%2Fredirect.mp3%2Ftraffic.libsyn.com%2Fsecure%2F50af0a84-de82-40a9-8986-1f86f5983694%2F222_ten_peptides_to_watch_2027.mp3%3Fdest-id%3D3467195&title=Moment+at+0%3A07&podcast=The+Peptide+Podcast&episode=10+Peptides+to+Watch+in+2027&start=7.681000232696533&end=15.718000411987305&artwork=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FPodcasts122%2Fv4%2F4b%2F8a%2F7c%2F4b8a7caf-d907-3440-27c3-0a63e0d6c247%2Fmza_17951564962111534520.jpg%2F600x600bb.jpg&episodeUrl=https%3A%2F%2Fpepties.com%2F10-peptides-to-watch-in-2027%2F",
+  "expected": {
+    "originalCharacters": 591,
+    "compressedCharacters": 641,
+    "compressedPayloadCharacters": 601,
+    "selectedFormat": "uncompressed",
+    "fallbackReason": "not-shorter"
+  }
+}
